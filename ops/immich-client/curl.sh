@@ -13,8 +13,7 @@ if [ "$#" -lt 1 ]; then
   echo "  $0 /api/some/endpoint [curl args]"
   echo ""
   echo "example:"
-  echo "  $0 /api/album"
-  echo "  $0 /api/jobs/storageTemplateMigration -X PUT --data-raw '{\"command\":\"start\",\"force\":false}'"
+  echo "  $0 /api/server/version"
   echo ""
   echo "API doc: https://immich.app/docs/api"
   exit 1

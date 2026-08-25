@@ -79,7 +79,22 @@ directories.each_with_index do |directory_path, index|
 
     created_immich_album_id = created_immich_album["id"]
     puts("created_immich_album_id: #{created_immich_album_id}")
-    immich_album_assets = immich_api("/albums/#{created_immich_album_id}")["assets"]
+    immich_album_assets = []
+    search_page = 1
+    loop do
+      search_result = immich_api('/search/metadata',
+        method: Net::HTTP::Post,
+        body: {
+          'albumIds' => [created_immich_album_id],
+          'page' => search_page,
+          'size' => 1000,
+        }
+      )['assets']
+      immich_album_assets.concat(search_result['items'])
+      break unless search_result['nextPage']
+
+      search_page = search_result['nextPage'].to_i
+    end
     immich_album_asset_ids = immich_album_assets.map {|a| a["id"]}
 
     asset_ids = asset_pathes.flat_map do |file_path|
@@ -89,7 +104,8 @@ directories.each_with_index do |directory_path, index|
       immich_asset_search_result = immich_api('/search/metadata',
         method: Net::HTTP::Post,
         body: {
-          'originalPath' => container_asset_path
+          'originalPath' => container_asset_path,
+          'visibility' => 'timeline',
         }
       )
 

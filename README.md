@@ -35,21 +35,3 @@ cd ops/
 cp example.env .env
 vi .env # get IMMICH_KEY from immich web interface under "Account Settings"
 ```
-
-### Setup `ops/immich-client/immich-go` for `ops/immich-client/go-cli.sh`
-
-https://github.com/simulot/immich-go
-
-download and extract `ops/immich-client/immich-go/immich-go` from https://github.com/simulot/immich-go/releases
-
-for example:
-
-```bash
-mkdir ops/immich-client/immich-go
-cd ops/immich-client/immich-go
-wget https://github.com/simulot/immich-go/releases/download/0.12.0/immich-go_Linux_x86_64.tar.gz
-tar xzvf immich-go_Linux_x86_64.tar.gz
-
-# test
-./immich-go --help
-```
