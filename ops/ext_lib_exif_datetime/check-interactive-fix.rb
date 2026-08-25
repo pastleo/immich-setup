@@ -19,7 +19,7 @@ EXIF_DATE_TAGS = [
   "SubSecDateTimeOriginal", "DateTimeOriginal", "SubSecCreateDate", "CreationDate", "CreateDate", "SubSecMediaCreateDate", "MediaCreateDate", "DateTimeCreated",
 ]
 EXPECTED_ASSET_ALBUM_TIMESTAMP_DIFF_FROM = 3 * 30 * 24 * 60 * 60 # 3 months
-EXPECTED_ASSET_ALBUM_TIMESTAMP_DIFF_TO = 7 * 24 * 60 * 60 # 7 days
+EXPECTED_ASSET_ALBUM_TIMESTAMP_DIFF_TO = 3 * 30 * 24 * 60 * 60 # 1 months
 # asset time is expected to be within (album time - expected_asset_album_timestamp_diff_from) ~ (album time + EXPECTED_ASSET_ALBUM_TIMESTAMP_DIFF_TO)
 
 unless EXTERNAL_LIBRARY_HOST_PATH.is_a?(String)

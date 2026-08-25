@@ -9,19 +9,19 @@ Immich app setup & ops
 
 ## Setup
 
-https://immich.app/docs/install/docker-compose/
+https://docs.immich.app/install/docker-compose
 
 ```bash
 git clone https://github.com/pastleo/immich-setup immich-app
 cd immich-app
 
-wget https://github.com/immich-app/immich/releases/latest/download/example.env
-mv example.env .env
+wget -O compose.yml https://github.com/immich-app/immich/releases/latest/download/docker-compose.yml
+wget -O .env https://github.com/immich-app/immich/releases/latest/download/example.env
 
 vi .env
 # UPLOAD_LOCATION=./upload
 # EXTERNAL_PATH=/path/to/memories
-# IMMICH_VERSION=vx.xx.x from https://github.com/immich-app/immich/releases
+# IMMICH_VERSION=... from https://github.com/immich-app/immich/releases
 # DB_PASSWORD=xxxxxxxxxx from openssl rand -hex xx
 
 docker compose up -d
