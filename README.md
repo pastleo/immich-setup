@@ -1,6 +1,8 @@
 Immich app setup & ops
 ===
 
+See [archive/](archive/) for the Phoenix staging prototype. The existing Ruby procedure below remains the production workflow.
+
 ## Folder-structured immich albums
 
 1. `./ops/ext_lib_exif_datetime/check-interactive-fix.rb`
