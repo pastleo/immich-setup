@@ -1,7 +1,7 @@
 Immich app setup & ops
 ===
 
-See [memories_archiver/](memories_archiver/) for the Phoenix operator UI and the [production Compose upgrade](memories_archiver/DEPLOYMENT.md) to add it without replacing the Immich stack. The existing Ruby procedure remains available.
+See [memories_archiver/](memories_archiver/) for the Phoenix operator UI and the [single-file production setup](memories_archiver/README.md#production-installation) to add it without replacing the Immich stack. The existing Ruby procedure remains available.
 
 ## Folder-structured immich albums
 
