@@ -2,7 +2,16 @@ defmodule MemoriesArchiver.Workflow do
   alias MemoriesArchiver.{Catalog, Check, Sync}
 
   def check(name, path, report) do
-    check_step(name, Check.start(path, report, name))
+    state = Check.review(path, report, name)
+    saved = Catalog.default_offset(Catalog.db(), name)
+
+    case check_step(name, %{state | album_offset: saved || ""}) do
+      {:ask, %{kind: :album_date} = prompt, next} ->
+        {:ask, Map.put(prompt, :browser_default, saved in [nil, ""]), next}
+
+      result ->
+        result
+    end
   end
 
   defp check_step(name, %{status: :prompt} = state) do
@@ -14,24 +23,26 @@ defmodule MemoriesArchiver.Workflow do
       text: state.prompt,
       kind: state.kind,
       default: browser_default(state),
+      offset: if(state.offset == "", do: state.album_offset, else: state.offset),
       options: options
     }
 
     {:ask, prompt,
      fn value, report ->
-       check_step(name, Check.answer_local(%{state | report: report}, value))
+       save = fn offset -> Catalog.save_offset!(Catalog.db(), name, offset) end
+       check_step(name, Check.answer_local(%{state | report: report}, value, save))
      end}
   end
 
-  defp check_step(name, %{status: :done, total: total}) do
+  defp check_step(name, %{status: :done, total: total, written: written}) do
+    noun = if written == 1, do: "file", else: "files"
     Catalog.mark!(Catalog.db(), name, :checked)
-    {:done, "EXIF check complete. #{total} of #{total} reviewed."}
+    {:done, "EXIF check complete. #{total} of #{total} reviewed. #{written} #{noun} written."}
   end
 
   defp check_step(_, state), do: {:error, state.prompt || "Check stopped; album not marked."}
 
-  defp browser_default(%{kind: :album_date}),
-    do: NaiveDateTime.local_now() |> NaiveDateTime.to_date() |> Date.to_iso8601()
+  defp browser_default(%{kind: :album_date} = s), do: s.default
 
   defp browser_default(%{kind: :asset_datetime} = s),
     do: NaiveDateTime.to_iso8601(s.existing || s.date)

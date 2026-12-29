@@ -8,7 +8,7 @@ defmodule MemoriesArchiver.Jobs do
   def start(k, f), do: start(k, fn -> :ok end, f)
   def start(k, prepare, f), do: GenServer.call(__MODULE__, {:start, k, prepare, f}, 15000)
 
-  def exclusive_scan(fun) do
+  def exclusive(fun) do
     case GenServer.call(__MODULE__, :reserve_scan) do
       :busy ->
         :busy

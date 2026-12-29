@@ -65,7 +65,7 @@ def main():
                 data=Inputs(get()).values
                 result=s.post(url+'/scan',data=data,timeout=5);result.raise_for_status()
             scan();assert Api.scans==0
-            post('check');wait('Review required');assert file.read_bytes()==initial;post('answer',answer='2024-02-29T09:30');wait('EXIF check complete');assert file.read_bytes()!=initial
+            post('check');wait('Review required');assert file.read_bytes()==initial;post('answer',answer='2024-02-29',offset='+08:00');wait('Capture date and time');post('answer',answer='2024-02-29T09:30',offset='+08:00');wait('EXIF check complete');assert file.read_bytes()!=initial
             post('sync');wait('No album changes');assert not Api.album and not Api.member
             scan();assert Api.scans==1
             Api.indexed=True

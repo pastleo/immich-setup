@@ -86,6 +86,25 @@ defmodule MemoriesArchiver.Catalog do
     :ok
   end
 
+  @defaults "CREATE TABLE IF NOT EXISTS album_defaults(album TEXT PRIMARY KEY, utc_offset TEXT NOT NULL);"
+  def default_offset(db, name) do
+    case sql(
+           db,
+           "#{@defaults} SELECT utc_offset FROM album_defaults WHERE album=#{literal(name)};"
+         )
+         |> String.trim() do
+      "" -> nil
+      row -> Jason.decode!(row) |> hd() |> Map.fetch!("utc_offset")
+    end
+  end
+
+  def save_offset!(db, name, offset) do
+    sql(
+      db,
+      "#{@defaults} INSERT OR REPLACE INTO album_defaults VALUES(#{literal(name)},#{literal(offset)});"
+    )
+  end
+
   def flags(db) do
     case String.trim(sql(db, "SELECT album,flag FROM marks ORDER BY album,flag;")) do
       "" ->

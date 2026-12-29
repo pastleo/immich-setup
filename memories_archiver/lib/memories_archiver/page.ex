@@ -8,35 +8,44 @@ defmodule MemoriesArchiver.Page do
     do:
       "<form method='post' action='#{action}'><input type='hidden' name='_csrf_token' value='#{e(Plug.CSRFProtection.get_csrf_token())}'>#{inside}<button#{attrs}>#{e(label)}</button></form>"
 
-  defp page(conn, title, body, refresh \\ false),
-    do:
-      html(conn, """
-      <!doctype html><html lang='en'><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'>#{if refresh, do: "<noscript><meta http-equiv='refresh' content='2'></noscript>"}<title>#{e(title)} · MemoriesArchiver</title><style>
-      *{box-sizing:border-box}body{max-width:960px;margin:0 auto;background:#f7f6f1;color:#173b33;padding:clamp(18px,4vw,48px);font:16px/1.55 system-ui}header,nav,.row{display:flex;align-items:center;gap:12px;flex-wrap:wrap}header{border-bottom:1px solid #c8d3cb;padding-bottom:12px}a{color:#185a4c}h1{font:normal clamp(30px,6vw,55px) Georgia;margin:.6em 0;overflow-wrap:anywhere}h2{font-size:20px}section,li{background:white;border:1px solid #d6dfd7;padding:14px 18px;border-radius:8px;margin:8px 0}ul{padding:0;list-style:none}li{overflow-wrap:anywhere}.row a{margin-right:auto}button,input,select{font:inherit;border-radius:6px;padding:8px 12px;border:1px solid #a8b7ac}button{background:#17574a;color:white;cursor:pointer}small{color:#53685f}label{display:block;margin-bottom:8px}code{overflow-wrap:anywhere}p{white-space:pre-line}.badge{border-radius:18px;background:#eaf0eb;padding:3px 10px;font-size:13px}
-      .meter{background:#fff;border:1px solid #c6dbd3;border-radius:16px;padding:clamp(16px,4vw,28px);margin:22px 0;overflow-wrap:anywhere}
-      .meter h2{margin:0;font-size:19px}.meter .row{justify-content:space-between}
-      .meter output{font:500 24px Georgia;color:#17574a}.meter progress{width:100%;height:14px;accent-color:#197458;margin:12px 0 6px}
-      .meter code{display:block;margin:6px 0;color:#35564e;white-space:pre-wrap}.meter small{font-variant-numeric:tabular-nums}
-      .meter form{display:flex;gap:8px;flex-wrap:wrap;max-width:100%}.meter input,.meter select{min-width:0;max-width:100%;box-sizing:border-box}
-      button{cursor:pointer}button:hover{background:#103e33}form[action$='/cancel'] button{color:#783b27;background:#f9eee8}
-      section p{overflow-wrap:anywhere}nav form{max-width:100%}
-      .asset{display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:4px 16px}
-      .asset span{min-width:0;white-space:pre-wrap}.asset small{white-space:nowrap;font-variant-numeric:tabular-nums;color:#17634d}
-      .asset small[data-state=missing]{color:#87550d}.asset small[data-state=unreadable]{color:#943f30}
-      .meter form[action$='/answer']{flex:1 1 310px;align-items:end}
-      .picker{flex:1 1 235px;min-width:0;max-width:100%;font-weight:600;font-size:14px;margin:0;color:#255646}
-      .picker input{display:block;width:100%;margin-top:6px;padding:10px 8px;border:1px solid #8ea99f;background:#f3f9f5;color:#173b33;font:normal 16px system-ui;font-variant-numeric:tabular-nums;min-height:46px;accent-color:#17574a}
-      .picker input:focus-visible{outline:3px solid #b5e4d3;outline-offset:2px;border-color:#17574a}
-      .meter nav{align-items:end}.meter button{min-height:46px}.meter h2:not(:first-child){margin-top:18px}
-      @media(max-width:500px){.meter nav{gap:8px}.meter form[action$='/answer'] button,.meter form[action$='/cancel'],.meter form[action$='/cancel'] button{width:100%}}
-      button:disabled{background:#e4e8e5;color:#57625c;border-color:#c7cec9;cursor:not-allowed}
-      .done{border-top:2px solid #bdccc5;margin-top:36px;padding-top:16px}.done li{background:#edf2ed}
-      .asset .presence{width:100%;white-space:normal;overflow-wrap:anywhere}.presence code{font-size:12px}
-      .presence[data-index=missing],.presence[data-index=ambiguous],.presence[data-index=unavailable]{color:#874416}
-      #index-summary{display:block;margin-top:8px}.scan-help{max-width:62ch;margin:0}
-      </style>#{refresh_script()}</head>
-      <body><header><a href='/'>MemoriesArchiver</a> / Photo archive</header><main><h1>#{e(title)}</h1>#{body}</main></body></html>
-      """)
+  @external_resource Path.join(__DIR__, "darkroom.css")
+  @darkroom File.read!(@external_resource)
+  @logo """
+        <svg xmlns='http://www.w3.org/2000/svg' aria-hidden='true' viewBox='0 0 40 40' fill='none' stroke='currentColor' stroke-width='2'>
+          <circle cx='20' cy='20' r='18'/>
+          <path d='M9 6l15 0 8 14-8 14H9' opacity='.25'/>
+          #{Enum.map_join(0..5, fn i -> "<path transform='rotate(#{i * 60} 20 20)' d='M11 5L23.5 14'/>" end)}
+        </svg>
+        """
+        |> String.trim()
+  @favicon @logo |> String.replace("currentColor", "#ff6545") |> Base.encode64()
+
+  defp page(conn, title, body, refresh, action \\ "") do
+    queue = conn.request_path == "/"
+
+    heading =
+      if queue do
+        "<div class='queue-head'><h1>#{e(title)}</h1><nav class='queue-action'>#{action}</nav></div>"
+      else
+        "<h1>#{e(title)}</h1>"
+      end
+
+    html(conn, """
+    <!doctype html><html lang='en'><head><meta charset='utf-8'>
+    <meta name='viewport' content='width=device-width,initial-scale=1'>
+    <meta name='theme-color' content='#100c0b'>
+    <link rel='icon' type='image/svg+xml' sizes='any' href='data:image/svg+xml;base64,#{@favicon}'>
+    #{if refresh, do: "<noscript><meta http-equiv='refresh' content='2'></noscript>"}
+    <title>#{e(title)} · MemoriesArchiver</title>
+    <style>#{@darkroom}</style>#{refresh_script()}</head>
+    <body><header><a href='/' aria-label='MemoriesArchiver — all albums'>
+    #{@logo}MemoriesArchiver</a><span class='safety'>Safelight</span></header>
+    <main class='#{if queue, do: "queue", else: "detail"}'>
+      <div class='caption'>#{if queue, do: "Darkroom / Contact sheet", else: "Darkroom / Developing tray"}</div>
+      #{heading}#{body}
+    </main><footer>#{if queue, do: "End of roll", else: "<a href='/'>← All albums</a>"}</footer></body></html>
+    """)
+  end
 
   if Application.compile_env(
        :memories_archiver,
@@ -105,7 +114,7 @@ defmodule MemoriesArchiver.Page do
 
   defp flags(fs),
     do:
-      "<span class='badge'>#{if :checked in fs, do: "EXIF: Checked", else: "EXIF: Not checked"}</span><span class='badge'>#{if :synced in fs, do: "Immich: Synced", else: "Immich: Not synced"}</span>"
+      "<span class='badge#{if :checked in fs, do: " yes"}'>#{if :checked in fs, do: "EXIF: Checked", else: "EXIF: Not checked"}</span><span class='badge#{if :synced in fs, do: " yes"}'>#{if :synced in fs, do: "Immich: Synced", else: "Immich: Not synced"}</span>"
 
   defp groups do
     marks = review_marks()
@@ -135,23 +144,36 @@ defmodule MemoriesArchiver.Page do
   def show(conn, params) do
     groups = groups()
     unchecked = Map.get(groups, :unchecked, [])
+    ready = Map.get(groups, :ready, [])
+    done = Map.get(groups, :done, [])
 
-    scan =
-      if unchecked == [] do
-        form("/scan", "Scan library in Immich")
+    done_group =
+      if done != [] and unchecked == [] and ready == [] do
+        group("done complete", "All albums checked and synced", done)
       else
-        """
-        <button disabled>Scan library in Immich</button>
-        <p class='scan-help'>Finish checking all albums before scanning. Immich may save capture dates from EXIF in its database when it indexes files. Later corrections to the files may not carry over.</p>
-        """
+        group(:done, "Done", done)
       end
 
-    page(conn, "Albums", """
-    <nav>#{scan}</nav>#{notice(params)}
-    #{group(:ready, "Checked · Not synced", Map.get(groups, :ready, []))}
-    #{group(:unchecked, "Needs checking", unchecked)}
-    #{group(:done, "Done", Map.get(groups, :done, []))}
-    """)
+    {scan, scan_help} =
+      if unchecked == [] do
+        {form("/scan", "Scan library in Immich"), ""}
+      else
+        {"<button disabled>Scan library in Immich</button>",
+         "<p class='scan-help'>Finish checking all albums before scanning. Immich may save capture dates from EXIF in its database when it indexes files. Later corrections to the files may not carry over.</p>"}
+      end
+
+    page(
+      conn,
+      "Albums",
+      """
+      #{scan_help}#{notice(params)}
+      #{group(:unchecked, "Needs checking", unchecked)}
+      #{group(:ready, "Checked · Not synced", ready)}
+      #{done_group}
+      """,
+      false,
+      scan
+    )
   end
 
   defp notice(params), do: case_notice(params["notice"])
@@ -160,7 +182,7 @@ defmodule MemoriesArchiver.Page do
 
   def scan(conn, _) do
     result =
-      Jobs.exclusive_scan(fn ->
+      Jobs.exclusive(fn ->
         if Map.has_key?(groups(), :unchecked) do
           :unchecked
         else
@@ -199,6 +221,8 @@ defmodule MemoriesArchiver.Page do
         job = Jobs.get(n)
         files = if job.status == :running, do: [], else: Catalog.files(path)
         fs = album_flags(review_marks(), n)
+        # A later single-file edit supersedes a prior check completion message.
+        job = if job.status == :done and :checked not in fs, do: %{status: :idle}, else: job
         d = length(Path.split(n))
         u = url(n)
 
@@ -244,7 +268,16 @@ defmodule MemoriesArchiver.Page do
     <div class='row'><h2>Files · #{length(files)}</h2><small>EXIF capture time</small></div>
     <small id='index-summary' role='status'>Verifying files in Immich…</small>
     <noscript>Enable JavaScript to verify Immich files and load capture times.</noscript>
-    <ul>#{rows}</ul>
+    <ul class='inventory'>#{rows}</ul>
+    <template id='editor'>
+      <form class='date-editor'>
+        <label class='picker'>Capture date and time<input type='datetime-local' name='value' step='1' min='0001-01-01T00:00' max='9999-12-31T23:59:59' required></label>
+        #{offset_picker("", false)}
+        <button type='submit'>Save</button><button type='button'>Cancel</button>
+        <small>Changing the UTC offset does not shift the clock. Unknown removes the capture offset. Run Check again before scanning or syncing. Immich is not updated here.</small>
+        <small role='status'></small>
+      </form>
+    </template>
     <script>
     (async () => {
       const rows = Array.from(document.querySelectorAll('[data-capture]'));
@@ -252,8 +285,86 @@ defmodule MemoriesArchiver.Page do
       const sync = document.querySelector('[data-sync]');
       const summary = document.querySelector('#index-summary');
       let present = 0;
+      const csrf = '#{Plug.CSRFProtection.get_csrf_token()}';
+      function displayDate(row, value, offset) {
+        row.dataset.state = labels[value] ? value : 'dated';
+        row.textContent = labels[value] || value;
+        if (value === 'unreadable') return;
+        const zone = document.createElement('span');
+        zone.className = 'zone';
+        zone.textContent = offset === null ? 'Video · offset skipped' : (offset ? 'UTC' + offset : 'Offset unknown');
+        row.append(zone);
+        if (!document.querySelector('[name=answer]')) allowEdit(row, value, offset);
+      }
+      function allowEdit(row, value, offset) {
+        const item = row.closest('li');
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'date-action';
+        button.textContent = value === 'missing' ? 'Add date' : 'Edit date';
+        button.setAttribute('aria-label', button.textContent + ' for ' + item.querySelector('span').textContent);
+        row.after(button);
+        button.onclick = () => {
+          const form = document.querySelector('#editor').content.firstElementChild.cloneNode(true);
+          const input = form.elements.value;
+          const cancel = form.querySelector('[type=button]');
+          const status = form.querySelector('[role=status]');
+          const save = form.querySelector('[type=submit]');
+          if (value !== 'missing') input.value = value.replace(' ', 'T');
+          const zone = form.elements.offset;
+          if (offset && !Array.from(zone.options).some(o => o.value === offset)) zone.add(new Option('UTC' + offset, offset));
+          const video = offset === null;
+          zone.value = offset || '';
+          if (video) {
+            zone.closest('label').remove();
+            form.querySelector('small').textContent = 'Video: only the date and time are editable. Run Check again after saving.';
+          }
+          const initial = input.value;
+          save.disabled = true;
+          zone.onchange = input.oninput = () => { save.disabled = !input.value || (input.value === initial && (video || zone.value === offset)); };
+          button.hidden = true;
+          item.append(form);
+          input.focus({preventScroll:true});
+          cancel.onclick = () => {form.remove(); button.hidden = false; button.focus({preventScroll:true})};
+          form.onkeydown = event => { if (event.key === 'Escape') cancel.click(); };
+          form.onsubmit = async event => {
+            event.preventDefault();
+            if (save.disabled) return;
+            save.disabled = cancel.disabled = zone.disabled = input.disabled = true;
+            status.textContent = 'Saving…';
+            try {
+              const body = new URLSearchParams({file:row.dataset.capture, previous:value, value:input.value, old_offset:offset, offset:zone.value});
+              if (video) { body.delete('offset'); body.delete('old_offset'); }
+              const response = await fetch('#{url}/date', {method:'POST', headers:{'x-csrf-token':csrf}, body});
+              const result = await response.json();
+              if (!response.ok) {
+                status.textContent = result.error;
+                return;
+              }
+              form.remove(); button.remove();
+              displayDate(row, result.date, result.offset);
+              let note = item.querySelector('.saved');
+              if (!note) {note = document.createElement('small'); note.className = 'saved'; note.setAttribute('role','status'); item.append(note);}
+              note.textContent = 'Saved · Run Check again';
+              const badge = document.querySelector('.detail nav .badge');
+              badge.classList.remove('yes'); badge.textContent = 'EXIF: Not checked';
+              document.querySelector('form[action$="/check"] button').textContent = 'Check';
+              document.querySelector('section[aria-live]')?.remove();
+              if (sync) {
+                sync.disabled = true;
+                sync.dataset.invalidated = 'true';
+                document.getElementById('sync-reason').textContent = 'Run Check again after editing a date.';
+              }
+            } catch {
+              status.textContent = 'Save not confirmed. Refresh to verify the date.';
+            } finally {
+              save.disabled = cancel.disabled = zone.disabled = input.disabled = false;
+            }
+          };
+        };
+      }
       function showIndex(row, result) {
-        const label = row.nextElementSibling;
+        const label = row.closest('li').querySelector('.presence');
         label.dataset.index = result.status;
         if (result.status === 'present' && result.id) {
           present++;
@@ -286,9 +397,7 @@ defmodule MemoriesArchiver.Page do
             continue;
           }
           batch.forEach((row, index) => {
-            const value = dates[index];
-            row.dataset.state = labels[value] ? value : 'dated';
-            row.textContent = labels[value] || value;
+            displayDate(row, dates[index].date, dates[index].offset);
           });
         } catch {
           if (kind === 'presence') batch.forEach(row => showIndex(row, {status:'unavailable'}));
@@ -299,7 +408,7 @@ defmodule MemoriesArchiver.Page do
       load('dates');
       await load('presence');
       const complete = present === rows.length;
-      if (sync) {
+      if (sync && !sync.dataset.invalidated) {
         sync.disabled = !complete;
         const reasons = [];
         for (const [state, message] of Object.entries({missing:'not indexed — refresh after scanning', ambiguous:'with multiple matches — resolve duplicates', unavailable:'unverified — check the connection and retry'})) {
@@ -315,7 +424,68 @@ defmodule MemoriesArchiver.Page do
     """
   end
 
-  def dates(conn, params), do: batch(conn, params, &MemoriesArchiver.Check.capture_dates/2)
+  def edit_date(
+        conn,
+        %{"id" => id, "file" => file, "previous" => previous, "value" => value} = params
+      )
+      when is_binary(file) and is_binary(value) and is_binary(previous) do
+    with {:ok, name, path} <- resolve(id),
+         {:ok, relative} <- Base.url_decode64(file, padding: false),
+         true <- String.valid?(relative) do
+      result =
+        Jobs.exclusive(fn ->
+          MemoriesArchiver.Check.edit_date(
+            path,
+            relative,
+            previous,
+            value,
+            fn ->
+              folder = Path.dirname(Path.join(name, relative))
+              Catalog.uncheck!(Catalog.db(), folder)
+            end,
+            if(Map.has_key?(params, "offset"),
+              do: {params["old_offset"], params["offset"]},
+              else: :keep
+            )
+          )
+        end)
+
+      case result do
+        {:ok, date} ->
+          json(conn, %{date: date, offset: params["offset"]})
+
+        :busy ->
+          conn
+          |> put_status(409)
+          |> json(%{error: "Finish the current operation before editing."})
+
+        {:error, :stale} ->
+          conn |> put_status(409) |> json(%{error: "The date changed. Refresh before editing."})
+
+        {:error, :verify} ->
+          conn
+          |> put_status(422)
+          |> json(%{
+            error:
+              "The file was written but its capture time or offset did not match. Refresh and run Check."
+          })
+
+        {:error, :write} ->
+          conn
+          |> put_status(422)
+          |> json(%{error: "Could not save. Refresh and run Check to review this file."})
+
+        _ ->
+          conn |> put_status(422) |> json(%{error: "Check the date or refresh the file list."})
+      end
+    else
+      _ -> send_resp(conn, 404, "File not found")
+    end
+  end
+
+  def edit_date(conn, _), do: send_resp(conn, 400, "Invalid edit")
+
+  def dates(conn, params), do: batch(conn, params, &MemoriesArchiver.Check.metadata/2)
   def presence(conn, params), do: batch(conn, params, &MemoriesArchiver.Sync.presence/2)
 
   defp batch(conn, %{"id" => id, "files" => encoded}, lookup)
@@ -446,6 +616,62 @@ defmodule MemoriesArchiver.Page do
     do:
       "<section aria-live='polite'><strong>#{e(j.status)}</strong><p>#{e(j.message)}</p></section>"
 
+  @offsets ~w(-12:00 -11:00 -10:00 -09:30 -09:00 -08:00 -07:00 -06:00 -05:00 -04:00 -03:30 -03:00 -02:00 -01:00 +00:00 +01:00 +02:00 +03:00 +03:30 +04:00 +04:30 +05:00 +05:30 +05:45 +06:00 +06:30 +07:00 +08:00 +08:45 +09:00 +09:30 +10:00 +10:30 +11:00 +12:00 +12:45 +13:00 +13:45 +14:00)
+  defp offset_picker(selected, album?) do
+    choices = Enum.uniq(["", "+08:00", "+09:00"] ++ @offsets ++ [selected])
+
+    options =
+      Enum.map_join(choices, fn offset ->
+        label =
+          case offset do
+            "" -> "Unknown"
+            "+08:00" -> "UTC+08:00 · Taipei"
+            "+09:00" -> "UTC+09:00 · Tokyo"
+            _ -> "UTC" <> offset
+          end
+
+        "<option value='#{e(offset)}'#{if selected == offset, do: " selected"}>#{e(label)}</option>"
+      end)
+
+    "<label class='picker offset'>#{if album?, do: "Default album UTC offset", else: "Capture UTC offset"}<select name='offset'>#{options}</select></label>"
+  end
+
+  # Only emitted for a first check. A saved Unknown is a deliberate choice.
+  defp browser_offset do
+    """
+    <small class="zone-help" data-zone-source></small>
+    <script>
+    (() => {
+      const form = document.currentScript.closest('form');
+      const date = form.elements.answer;
+      const select = form.elements.offset;
+      const source = form.querySelector('[data-zone-source]');
+      const pad = n => String(n).padStart(2, '0');
+      function suggest() {
+        // Local noon avoids interpreting a date-only ISO string as UTC.
+        const day = date.value ? new Date(date.value + 'T12:00:00') : new Date();
+        const minutes = -day.getTimezoneOffset();
+        if (!Number.isFinite(minutes) || Math.abs(minutes) > 840) return;
+        const magnitude = Math.abs(minutes);
+        const offset = (minutes < 0 ? '-' : '+') + pad(Math.floor(magnitude / 60)) + ':' + pad(magnitude % 60);
+        if (!Array.from(select.options).some(option => option.value === offset)) {
+          select.add(new Option('UTC' + offset, offset));
+        }
+        select.value = offset;
+        const zone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'local time';
+        source.textContent = `From your browser: ${zone} · ${date.value ? 'album date' : 'today'}. Change if taken elsewhere.`;
+      }
+      select.addEventListener('change', () => {
+        date.removeEventListener('input', suggest);
+        source.hidden = true;
+      });
+      date.addEventListener('input', suggest);
+      suggest();
+    })();
+    </script>
+    """
+  end
+
   defp picker(prompt) do
     {label, attrs} =
       case prompt[:kind] do
@@ -454,7 +680,26 @@ defmodule MemoriesArchiver.Page do
         _ -> {"Date or time", "type='text'"}
       end
 
-    "<label class='picker'>#{label}<input #{attrs} required name='answer' value='#{e(prompt[:default] || "")}' autocomplete='off'></label>"
+    field =
+      "<label class='picker'>#{label}<input #{attrs} required name='answer' value='#{e(prompt[:default] || "")}' autocomplete='off'></label>"
+
+    if is_binary(prompt[:offset]) do
+      album? = prompt.kind == :album_date
+
+      hint =
+        if album?,
+          do:
+            "Confirm saves this default and fills missing photo offsets in this folder and subfolders. Videos skip timezone handling. Existing offsets and clock times stay unchanged. Unknown skips automatic writes.",
+          else: "Offset at capture, not a clock conversion. Unknown clears this photo’s offset."
+
+      browser = if album? && prompt[:browser_default], do: browser_offset(), else: ""
+
+      field <>
+        offset_picker(prompt.offset, album?) <>
+        browser <> "<small class='zone-help'>#{hint}</small>"
+    else
+      field
+    end
   end
 
   def act(conn, %{"id" => id, "operation" => op} = p) do
@@ -466,7 +711,9 @@ defmodule MemoriesArchiver.Page do
         result =
           case op do
             "answer" ->
-              Jobs.answer(n, p["token"], p["answer"] || "")
+              answer = p["answer"] || ""
+              input = if Map.has_key?(p, "offset"), do: {answer, p["offset"]}, else: answer
+              Jobs.answer(n, p["token"], input)
 
             "cancel" ->
               Jobs.cancel(n, p["token"])

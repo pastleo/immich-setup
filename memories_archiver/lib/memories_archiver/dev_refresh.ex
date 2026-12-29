@@ -13,7 +13,7 @@ if Application.compile_env(:memories_archiver, [MemoriesArchiver.Endpoint, :code
       """
       <script>
       async function checkRevision() {
-        if (!document.hidden && !document.querySelector('[name=answer], progress')) {
+        if (!document.hidden && !document.querySelector('[name=answer], progress, .date-editor')) {
           try {
             const r = await fetch('/__dev/revision', {cache:'no-store', signal:AbortSignal.timeout(8000)});
             if (r.ok && (await r.text()) !== '#{revision()}') return location.reload();

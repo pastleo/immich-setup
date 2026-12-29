@@ -19,6 +19,7 @@ defmodule MemoriesArchiver.Router do
     get("/albums/:id/progress", MemoriesArchiver.Page, :status)
     get("/albums/:id", MemoriesArchiver.Page, :album)
     post("/albums/:id/presence", MemoriesArchiver.Page, :presence)
+    post("/albums/:id/date", MemoriesArchiver.Page, :edit_date)
     post("/albums/:id/dates", MemoriesArchiver.Page, :dates)
     post("/albums/:id/:operation", MemoriesArchiver.Page, :act)
   end

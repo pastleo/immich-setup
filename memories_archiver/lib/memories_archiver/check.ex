@@ -24,7 +24,11 @@ defmodule MemoriesArchiver.Check do
     :target,
     :backup,
     :report,
+    album_offset: "",
+    offset: "",
+    selected_offset: nil,
     total: 0,
+    written: 0,
     position: 0,
     choices: [],
     pending: []
@@ -34,7 +38,10 @@ defmodule MemoriesArchiver.Check do
     start(album, report, Path.join(Path.basename(Path.dirname(album)), Path.basename(album)))
   end
 
-  def start(album, report, name) do
+  def start(album, report, name), do: prepare(album, report, name, false)
+  def review(album, report, name), do: prepare(album, report, name, true)
+
+  defp prepare(album, report, name, confirm?) do
     s = %__MODULE__{album: album, report: report}
 
     guard_io(s, fn ->
@@ -48,6 +55,21 @@ defmodule MemoriesArchiver.Check do
       cond do
         files == [] ->
           finish(s, :empty, "Empty album")
+
+        confirm? ->
+          date = album_date(name)
+
+          message =
+            if date,
+              do: "Confirm the date suggested by the folder name.",
+              else: "No date detected. Choose the album date."
+
+          ask(
+            %{s | date: date},
+            :album_date,
+            message,
+            if(date, do: Date.to_iso8601(NaiveDateTime.to_date(date)), else: "")
+          )
 
         date = album_date(name) ->
           advance(%{s | date: date})
@@ -73,7 +95,33 @@ defmodule MemoriesArchiver.Check do
 
   def answer(s, _), do: s
 
+  def answer_local(%{kind: :album_date} = s, {date, offset}, save) when is_binary(date) do
+    with true <- valid_offset?(offset), {:ok, day} when day.year > 0 <- Date.from_iso8601(date) do
+      save.(offset)
+    end
+
+    answer_local(s, {date, offset})
+  end
+
+  def answer_local(s, value, _save), do: answer_local(s, value)
+
   @doc "Accept browser wall times without applying a timezone or a folder naming pattern."
+  # An in-flight development review may have been opened before offsets existed.
+  def answer_local(%{status: :prompt} = s, value) when not is_map_key(s, :album_offset),
+    do: answer_local(Map.merge(%__MODULE__{}, s), value)
+
+  def answer_local(%{kind: :asset_datetime, offset: nil} = s, {value, _offset}),
+    do: answer_local(s, value)
+
+  def answer_local(%{kind: kind} = s, {value, offset})
+      when kind in [:album_date, :asset_datetime] do
+    cond do
+      not valid_offset?(offset) -> %{s | prompt: "Choose a valid UTC offset."}
+      kind == :album_date -> answer_local(%{s | album_offset: offset}, value)
+      true -> answer_local(%{s | selected_offset: offset}, value)
+    end
+  end
+
   def answer_local(%{kind: :album_date, status: :prompt} = s, value) when is_binary(value) do
     case Date.from_iso8601(value) do
       {:ok, date} when date.year > 0 ->
@@ -85,13 +133,8 @@ defmodule MemoriesArchiver.Check do
   end
 
   def answer_local(%{kind: :asset_datetime, status: :prompt} = s, value) when is_binary(value) do
-    value = if byte_size(value) == 16, do: value <> ":00", else: value
-
-    with true <-
-           Regex.match?(~r/\A[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\z/, value),
-         {:ok, date} when date.year > 0 <- NaiveDateTime.from_iso8601(value) do
-      answer(s, format(date))
-    else
+    case local_time(value) do
+      {:ok, date} -> answer(s, format(date))
       _ -> %{s | prompt: "Choose a valid capture date and time."}
     end
   end
@@ -107,9 +150,15 @@ defmodule MemoriesArchiver.Check do
 
   defp respond(%{kind: :asset_datetime} = s, value) do
     case datetime(value) do
-      nil -> %{s | prompt: "Invalid capture time; use YYYY:MM:DD HH:MM:SS"}
-      date when date == s.existing -> advance(s)
-      date -> write_date(%{s | target: format(date)})
+      nil ->
+        %{s | prompt: "Invalid capture time; use YYYY:MM:DD HH:MM:SS"}
+
+      date
+      when date == s.existing and (is_nil(s.selected_offset) or s.selected_offset == s.offset) ->
+        advance(s)
+
+      date ->
+        write_date(%{s | target: format(date)})
     end
   end
 
@@ -148,14 +197,26 @@ defmodule MemoriesArchiver.Check do
     [item] = Jason.decode!(json)
     if status != 0 and !item["Error"], do: raise("Cannot inspect #{file}")
     existing = capture_date(item)
-    s = %{s | asset: file, pending: rest, existing: existing}
+
+    s = %{
+      s
+      | asset: file,
+        pending: rest,
+        existing: existing,
+        offset: offset_of(item),
+        selected_offset: nil
+    }
 
     if existing && abs(timestamp(existing) - timestamp(s.date)) < @window do
-      advance(s)
+      if s.album_offset != "" and s.offset == "" do
+        fill_offset(s, file, existing)
+      else
+        advance(s)
+      end
     else
       reason =
         if existing do
-          "Capture time is at least 90 days from #{Date.to_iso8601(NaiveDateTime.to_date(s.date))}. Confirm to keep it unchanged, or edit to write a new time."
+          "Capture time is at least 90 days from #{Date.to_iso8601(NaiveDateTime.to_date(s.date))}. Confirm the capture time below or adjust it first."
         else
           "No readable capture date. Confirm to write the album date at midnight, or enter a different time."
         end
@@ -164,11 +225,74 @@ defmodule MemoriesArchiver.Check do
     end
   end
 
-  defp inspect_dates(files), do: cmd(["-j", "-q"] ++ Enum.map(@tags, &("-" <> &1)) ++ files)
+  # Recheck the tag inside ExifTool too. Never rebuild metadata automatically.
+  defp fill_offset(s, file, existing) do
+    asset!(file)
+
+    {_, status} =
+      cmd(
+        [
+          "-overwrite_original",
+          "-if",
+          "not defined $EXIF:OffsetTimeOriginal",
+          "-EXIF:OffsetTimeOriginal=#{s.album_offset}",
+          file
+        ],
+        stderr_to_stdout: true
+      )
+
+    [saved] = metadata(s.album, [Path.relative_to(file, s.album)])
+
+    if status == 0 and saved.offset == s.album_offset and
+         saved.date == Calendar.strftime(existing, "%Y-%m-%d %H:%M:%S") do
+      advance(%{s | written: s.written + 1})
+    else
+      finish(
+        s,
+        :error,
+        "Could not verify the default offset for #{Path.relative_to(file, s.album)}. Check the file or retry with Unknown. Earlier edits were kept."
+      )
+    end
+  end
+
+  defp valid_offset?(""), do: true
+
+  defp valid_offset?(value) when is_binary(value),
+    do: Regex.match?(~r/\A[+-](?:(?:0[0-9]|1[0-3]):[0-5][0-9]|14:00)\z/, value)
+
+  defp valid_offset?(_), do: false
+
+  # nil = not applicable (video); "" = supported but unknown (photo).
+  @video_extensions ~w(.mp4 .mov .m4v .mkv .avi .webm .mts .m2ts .ts .mpg .mpeg .3gp .3g2 .wmv .flv .vob .ogv .mxf .insv .mod .tod .asf .divx .m2v .qt .mpe .m1v .f4v)
+  defp offset_of(%{"MIMEType" => "video/" <> _}), do: nil
+
+  defp offset_of(item) do
+    if String.downcase(Path.extname(item["SourceFile"] || "")) in @video_extensions do
+      nil
+    else
+      photo_offset(item)
+    end
+  end
+
+  defp photo_offset(item) do
+    raw = item["OffsetTimeOriginal"]
+    if valid_offset?(raw), do: raw, else: ""
+  end
+
+  defp inspect_dates(files),
+    do:
+      cmd(
+        ["-j", "-q", "-MIMEType", "-EXIF:OffsetTimeOriginal"] ++
+          Enum.map(@tags, &("-" <> &1)) ++ files
+      )
+
   defp capture_date(item), do: Enum.find_value(@tags, &datetime(item[&1]))
 
   @doc "Read one album batch in request order. ExifTool can omit failed files."
-  def capture_dates(album, names) do
+  def capture_dates(album, names), do: Enum.map(metadata(album, names), & &1.date)
+
+  @unreadable %{date: :unreadable, offset: ""}
+  def metadata(album, names) do
     paths = Enum.map(names, &safe_asset(album, &1))
     files = Enum.reject(paths, &is_nil/1)
 
@@ -186,13 +310,13 @@ defmodule MemoriesArchiver.Check do
               true -> :missing
             end
 
-          {item["SourceFile"], date}
+          {item["SourceFile"], %{date: date, offset: offset_of(item)}}
         end)
       end
 
-    Enum.map(paths, &Map.get(dates, &1, :unreadable))
+    Enum.map(paths, &Map.get(dates, &1, @unreadable))
   rescue
-    _ in [ErlangError, Jason.DecodeError] -> List.duplicate(:unreadable, length(names))
+    _ in [ErlangError, Jason.DecodeError] -> List.duplicate(@unreadable, length(names))
   end
 
   @doc false
@@ -207,18 +331,94 @@ defmodule MemoriesArchiver.Check do
     _ in [File.Error, RuntimeError] -> nil
   end
 
-  defp write_date(s) do
-    asset!(s.asset)
+  defp local_time(value) do
+    value = if byte_size(value) == 16, do: value <> ":00", else: value
 
-    case cmd(["-overwrite_original", "-AllDates=#{s.target}", s.asset], stderr_to_stdout: true) do
-      {_, 0} ->
+    with true <-
+           Regex.match?(~r/\A[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\z/, value),
+         {:ok, date} when date.year > 0 <- NaiveDateTime.from_iso8601(value) do
+      {:ok, date}
+    else
+      _ -> {:error, :invalid}
+    end
+  end
+
+  @doc "Edit a single capture time, rejecting stale rows and verifying the saved value."
+  def edit_date(album, name, previous, value, invalidate, offsets \\ :keep) do
+    with {:ok, date} <- local_time(value),
+         true <-
+           name != "" and Path.join(Path.split(name)) == name and
+             not String.ends_with?(name, "_original"),
+         path when is_binary(path) <- safe_asset(album, name),
+         [%{date: current, offset: old}] when current != :unreadable <- metadata(album, [name]),
+         {:ok, offset} <- validate_change(old, offsets),
+         true <- to_string(current) == previous || {:error, :stale} do
+      expected = Calendar.strftime(date, "%Y-%m-%d %H:%M:%S")
+
+      if expected == current and old == offset do
+        {:ok, current}
+      else
+        # Fail closed if the ledger is unavailable or the write cannot be verified.
+        invalidate.()
+
+        case set_dates(path, if(expected != current, do: format(date)), old, offset) do
+          {_, 0} ->
+            case metadata(album, [name]) do
+              [%{date: ^expected, offset: ^offset}] -> {:ok, expected}
+              _ -> {:error, :verify}
+            end
+
+          _ ->
+            {:error, :write}
+        end
+      end
+    else
+      {:error, reason} -> {:error, reason}
+      _ -> {:error, :invalid}
+    end
+  rescue
+    _ in [File.Error, RuntimeError, ErlangError, ArgumentError] -> {:error, :write}
+  end
+
+  defp validate_change(old, :keep), do: {:ok, old}
+  defp validate_change(nil, _), do: {:error, :invalid}
+
+  defp validate_change(old, {old, offset}) do
+    if valid_offset?(offset), do: {:ok, offset}, else: {:error, :invalid}
+  end
+
+  defp validate_change(_, _), do: {:error, :stale}
+
+  defp set_dates(path, target, old, offset) do
+    asset!(path)
+    dates = if target, do: ["-AllDates=#{target}"], else: []
+    tags = if old == offset, do: [], else: ["-EXIF:OffsetTimeOriginal=#{offset}"]
+    cmd(["-overwrite_original"] ++ dates ++ tags ++ [path], stderr_to_stdout: true)
+  end
+
+  defp write_date(s) do
+    zone = s.selected_offset || s.offset
+    target = unless s.existing && format(s.existing) == s.target, do: s.target
+
+    case set_dates(s.asset, target, s.offset, zone) do
+      {output, 0} ->
+        [saved] = metadata(s.album, [Path.relative_to(s.asset, s.album)])
+        expected = Calendar.strftime(datetime(s.target), "%Y-%m-%d %H:%M:%S")
+
+        unless saved.date == expected and (is_nil(zone) or saved.offset == zone) do
+          raise "Could not verify saved capture metadata. Review this file before retrying."
+        end
+
         if s.backup do
           backup = s.asset <> "_original"
           unless backup_id(backup) == s.backup, do: raise("Backup changed: #{backup}")
           File.rm!(backup)
         end
 
-        advance(%{s | backup: nil})
+        # ExifTool can return success even when the file was unchanged.
+        # A rebuild and its successful retry still count as a single file.
+        changed = s.backup != nil or Regex.match?(~r/^\s*1 image files updated\s*$/m, output)
+        advance(%{s | backup: nil, written: s.written + if(changed, do: 1, else: 0)})
 
       {_, _} ->
         ask(s, :rebuild, "Could not write the capture time. Rebuild EXIF before retrying?", "Y", [

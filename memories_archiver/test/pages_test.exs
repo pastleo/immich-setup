@@ -2,6 +2,48 @@ defmodule MemoriesArchiverPagesTest do
   use ExUnit.Case
   alias MemoriesArchiver.Catalog
 
+  @tag :tmp_dir
+  test "queue announces completion only for a nonempty, fully synced library", %{tmp_dir: tmp} do
+    root = Path.join(tmp, "photos")
+    File.mkdir_p!(root)
+    vars = %{"MEMORIES" => root, "ARCHIVE_DB_PATH" => Path.join(tmp, "db")}
+    old = Map.take(System.get_env(), Map.keys(vars))
+    System.put_env(vars)
+
+    on_exit(fn ->
+      Enum.each(Map.keys(vars), &System.delete_env/1)
+      System.put_env(old)
+    end)
+
+    Catalog.setup()
+
+    queue = fn ->
+      Plug.Test.conn(:get, "/")
+      |> Plug.Test.init_test_session(%{})
+      |> MemoriesArchiver.Page.show(%{})
+      |> Map.fetch!(:resp_body)
+    end
+
+    title = "All albums checked and synced"
+    refute queue.() =~ title
+
+    for name <- ["2024/Trip", "2024/Home"] do
+      File.mkdir_p!(Path.join(root, name))
+      Catalog.mark!(Catalog.db(), name, :checked)
+    end
+
+    Catalog.mark!(Catalog.db(), "2024/Trip", :synced)
+    mixed = queue.()
+    refute mixed =~ title
+    assert mixed =~ "Done · 1"
+    Catalog.mark!(Catalog.db(), "2024/Home", :synced)
+    complete = queue.()
+    assert complete =~ "All albums checked and synced · 2"
+    assert complete =~ "2024/Home"
+    assert complete =~ "2024/Trip"
+    refute complete =~ "Done · 2"
+  end
+
   test "empty sync stage has indeterminate progress" do
     alias MemoriesArchiver.Jobs
     parent = self()
@@ -70,6 +112,16 @@ defmodule MemoriesArchiverPagesTest do
     assert fetch.("/albums/" <> id).resp_body =~ "<button disabled>Sync Immich album"
     assert fetch.(nested).resp_body =~ "<button>Check</button>"
     assert fetch.(nested).resp_body =~ "Run Check first."
+
+    for path <- ["/", nested] do
+      body = fetch.(path).resp_body
+      assert [_, encoded] = Regex.run(~r/rel='icon'[^>]*base64,([^']+)'/, body)
+      svg = Base.decode64!(encoded)
+      assert svg =~ "xmlns='http://www.w3.org/2000/svg'"
+      assert svg =~ "stroke='#ff6545'"
+      assert body =~ String.replace(svg, "#ff6545", "currentColor")
+    end
+
     assert fetch.(nested).resp_body =~ "<button disabled>Sync Immich album"
     assert fetch.("/").resp_body =~ "<button disabled>Scan library in Immich"
     rejected = MemoriesArchiver.Page.scan(Plug.Test.conn(:post, "/scan"), %{})
@@ -94,7 +146,10 @@ defmodule MemoriesArchiverPagesTest do
     Catalog.mark!(Catalog.db(), "2000/Done", :checked)
     Catalog.mark!(Catalog.db(), "2000/Done", :synced)
     Catalog.mark!(Catalog.db(), "2025/Ready", :checked)
-    assert fetch.("/").resp_body =~ ~r/2025\/Ready.*2001\/Todo.*Done · 1.*2000\/Done/s
+
+    assert fetch.("/").resp_body =~
+             ~r/Needs checking.*2001\/Todo.*Checked · Not synced.*2025\/Ready.*Done · 1.*2000\/Done/s
+
     home = fetch.("/")
     assert home.status == 200
     assert Catalog.album?(root, album, 2)
