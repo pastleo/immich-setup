@@ -2,7 +2,7 @@ defmodule StagingTest do
   use ExUnit.Case
   @moduletag :staging
   test "inspect staging album and flag undated media" do
-    state = Archive.inspect_library()
+    state = MemoriesArchiver.inspect_library()
     assert Map.has_key?(state.plan, "2026/12-23 Demo")
     assert state.dates["2026/12-23 Demo/coffee.png"] == :ok
     assert state.dates["2026/12-23 Demo/chelsea.png"] == :mismatch

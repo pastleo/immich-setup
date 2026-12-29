@@ -1,4 +1,4 @@
-defmodule Archive.Application do
+defmodule MemoriesArchiver.Application do
   # See https://hexdocs.pm/elixir/Application.html
   # for more information on OTP Applications
   @moduledoc false
@@ -7,13 +7,17 @@ defmodule Archive.Application do
 
   @impl true
   def start(_type, _args) do
+    if System.get_env("MEMORIES"), do: MemoriesArchiver.Catalog.setup()
+
     children = [
-      Archive.Endpoint
+      {Task.Supervisor, name: MemoriesArchiver.Tasks},
+      MemoriesArchiver.Jobs,
+      MemoriesArchiver.Endpoint
     ]
 
     # See https://hexdocs.pm/elixir/Supervisor.html
     # for other strategies and supported options
-    opts = [strategy: :one_for_one, name: Archive.Supervisor]
+    opts = [strategy: :one_for_one, name: MemoriesArchiver.Supervisor]
     Supervisor.start_link(children, opts)
   end
 end

@@ -1,4 +1,4 @@
-defmodule Archive do
+defmodule MemoriesArchiver do
   def request(method, path, body \\ nil) do
     opts = if body, do: [json: body], else: []
     url = System.fetch_env!("IMMICH_URL") <> "/api" <> path

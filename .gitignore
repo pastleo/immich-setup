@@ -3,3 +3,5 @@ postgres
 upload
 bak
 compose.yml
+/memories_archiver.env
+/compose.prod.yml
