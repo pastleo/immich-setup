@@ -1,0 +1,61 @@
+name: Build memories-archiver image
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  build-and-push:
+    if: ${{ github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Build memories_archiver image
+        id: build
+        shell: bash
+        run: |
+          image="ghcr.io/$(printf '%s' "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')/memories-archiver:sha-${{ github.sha }}"
+          docker build \
+            --tag "$image" \
+            --label "org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}" \
+            --label "org.opencontainers.image.revision=${{ github.sha }}" \
+            ./memories_archiver
+          echo "image=$image" >> "$GITHUB_OUTPUT"
+
+      - name: Verify built image
+        shell: bash
+        run: |
+          docker run --rm --entrypoint sh "${{ steps.build.outputs.image }}" -ec 'exiftool -ver; sqlite3 --version; curl --version'
+
+      - name: Log in to GHCR
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          printf '%s' "$GITHUB_TOKEN" | docker login ghcr.io --username "${{ github.actor }}" --password-stdin
+
+      - name: Push image and report digest
+        shell: bash
+        run: |
+          image="${{ steps.build.outputs.image }}"
+          push_output="$(docker push "$image")"
+          printf '%s\n' "$push_output"
+          digest="$(printf '%s\n' "$push_output" | sed -n 's/.*digest: \(sha256:[a-f0-9]*\).*/\1/p' | head -n 1)"
+          if [ -z "$digest" ]; then
+            echo "Failed to determine pushed digest" >&2
+            exit 1
+          fi
+          {
+            echo "## memories-archiver image"
+            echo
+            echo "Pushed: ${image}@${digest}"
+            echo
+            echo "Digest: ${digest}"
+          } >> "$GITHUB_STEP_SUMMARY"

@@ -1,6 +1,24 @@
 # Add MemoriesArchiver to an existing Immich deployment
 
-The `compose.memories_archiver.yml` override adds one Phoenix service and one named SQLite volume. Keep the **original Compose file first**, its working directory, project name (`-p` if used), `.env`, network, mounts, and Immich version unchanged. Do not replace the base file with the example or run `down`. No production settings or credentials need to be copied into Git.
+The prebuilt `compose.memories_archiver.image.yml` override (or `compose.memories_archiver.yml` for a local build) adds one Phoenix service and one named SQLite volume. Keep the **original Compose file first**, its working directory, project name (`-p` if used), `.env`, network, mounts, and Immich version unchanged. Do not replace the base file with the example or run `down`. No production settings or credentials need to be copied into Git.
+
+## Prebuilt image (Linux x86-64)
+
+1. On the GitHub mirror, after the reviewed commit is on `main`, select **Actions → Build memories-archiver image → Run workflow → main**. The job needs permission to write packages. It builds the Phoenix release, checks ExifTool, SQLite and curl in the resulting image, then publishes to GHCR. No production credentials, server access or automatic rollout are involved.
+2. Copy `compose.memories_archiver.image.yml` and `memories_archiver.env.example` from that revision beside the existing Immich `compose.yml`. Complete **Prepare** below (skip `ARCHIVE_BUILD_CONTEXT`). You don't need a checkout, Elixir or host ExifTool. If the package is private, authenticate the deployment account to `ghcr.io` with read-only package access using `docker login` and a credential helper.
+3. Add `ARCHIVE_IMAGE=ghcr.io/<lowercase-owner>/memories-archiver@sha256:<digest>` to the **Compose project `.env`**, using the actual digest from the workflow summary. Keep app secrets in the separate `memories_archiver.env`. Run in the existing project directory with the same project options as Immich:
+
+```bash
+stack=(docker compose -f compose.yml -f compose.memories_archiver.image.yml)
+# If importing markers, append their override as described below before continuing.
+"${stack[@]}" config --quiet &&
+  "${stack[@]}" pull memories-archiver &&
+  "${stack[@]}" up -d --no-deps memories-archiver
+"${stack[@]}" ps memories-archiver
+"${stack[@]}" exec -T memories-archiver sh -ec 'exiftool -ver; test -r "$MEMORIES"; test -f "$ARCHIVE_DB_PATH"; sqlite3 -readonly "$ARCHIVE_DB_PATH" "pragma quick_check"'
+```
+
+Verify the loopback auth gate and library as below. Use this same file pair for future stack operations. To update or roll back, set `ARCHIVE_IMAGE` to the new or previous known-good digest and repeat the pull/start commands after backing up state. Do not also load the local-build override.
 
 ## Prepare
 
@@ -10,7 +28,7 @@ The `compose.memories_archiver.yml` override adds one Phoenix service and one na
 4. Media is **read/write for the archiver** so an operator can apply an EXIF repair. Use filesystem permissions/ACLs to limit UID:GID `10001:10001` to the intended tree (account for user namespace mappings on rootless hosts). It needs write permission on album directories as well as files for replacements. Do not recursively change media ownership. For a review-only trial, set `read_only: true` on the media bind and do not invoke repairs. SQLite lives at `ARCHIVE_DB_PATH=/var/lib/memories-archiver/memories_archiver.sqlite3`, on its own writable named volume; keep the complete directory, including journal/WAL files.
 5. **Legacy status (optional):** add `compose.memories_archiver.markers.yml` after the main override on every command if importing checked/synced albums. It mounts only the two individual files, read-only. The defaults are `ops/ext_lib_exif_datetime/checked-albums.txt` and `ops/ext_lib_folder_albums/synced-albums.txt` **relative to the base Compose directory**, equivalent to `../ops/...` from `memories_archiver/`. If elsewhere, set `CHECKED_MARKER_SOURCE` and `SYNCED_MARKER_SOURCE` to absolute paths of readable snapshots. Confirm each is a regular file; if only one exists, use an empty **separate snapshot** for the other. Never create or truncate a live list to satisfy a mount. Import seeds the SQLite flags on startup; subsequent web actions do not update the Ruby files. Omit this override if there are no markers.
 
-## Validate and start only the archiver
+## Local build alternative: validate and start only the archiver
 
 Example for Bash and Docker Compose on the production host. Substitute the **existing base filename**, original project options, and actual checkout path. These are operator steps, not commands to run against Greenhouse staging.
 
