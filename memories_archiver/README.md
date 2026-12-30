@@ -10,7 +10,7 @@ Phoenix operator UI for one Immich external library. [Install in your existing I
 
 ## Production installation
 
-Keep **one `compose.yml`**. Add a service under the existing `services:` and one volume under the existing `volumes:`. No override flags or production checkout are required for the published image. Keep `.env.memories_archiver` next to `compose.yml`. OAuth2 Proxy also needs `.env.memories_archiver_proxy`.
+Keep **one `compose.yml`**. Add a service under the existing `services:`. No override flags or production checkout are required for the published image. Keep `.env.memories_archiver` next to `compose.yml`. OAuth2 Proxy also needs `.env.memories_archiver_proxy`.
 
 **Choose one authentication setup.** Steps 3–7 below use built-in Basic auth. For single sign-on, follow steps 1–2, use [OAuth2 Proxy](#oauth2-proxy) instead of steps 3–7, then follow the same backup guidance. Do not combine the two service definitions.
 
@@ -25,7 +25,7 @@ podman-compose config >/dev/null
 
 - This template assumes the existing `immich-server` is on the default Compose network, listens on port `2283`, and mounts `${EXTERNAL_PATH}:/external:ro`. Keep that mount read-only. `EXTERNAL_PATH` must point to the existing external library, **not** `UPLOAD_LOCATION`. Check that the host directory exists and contains the intended albums before starting.
 - If the server uses a custom network, join that network too. If Immich reports a different container path, set `EXTERNAL_LIBRARY_CONTAINER_PATH` to that path in the app env file. The archiver can still read its own mount at `/external`.
-- The image runs as `10001:10001`. Give the mapped user permission to traverse and read the library. For edits it also needs write access to files and their containing directories. Account for rootless UID mapping; do not recursively change archive ownership or relabel a shared library blindly.
+- The image runs as container root. Under rootless Podman, container UID 0 maps to the host Podman user (e.g. UID 1000), so bind-mounted `./memories-archiver-state` and the media mount are therefore writable when owned by that host user. Create `./memories-archiver-state` first with `mkdir -p ./memories-archiver-state` (as the Podman user) — Podman does not auto-create a missing bind-mount source. This root behavior is rootless-Podman-only and is not rootful Docker, where container root is host root. For edits it also needs write access to files and their containing directories. Do not recursively change archive ownership or relabel a shared library blindly.
 
 ### 2. Choose an image
 
@@ -67,7 +67,7 @@ EXTERNAL_LIBRARY_ALBUM_LEVEL=2
 
 ### 4. Edit `compose.yml`
 
-Merge this example into the existing file. **Do not duplicate the top-level keys**: copy the indented `memories-archiver:` block alongside `immich-server:` and the final `memories-archiver-status:` entry alongside `model-cache:`. Keep every original service and volume. The initial media mount is read-only for inspection; the SQLite volume stays writable.
+Merge this example into the existing file. **Do not duplicate the top-level keys**: copy the indented `memories-archiver:` block alongside `immich-server:`. Keep every original service and volume. The initial media mount is read-only for inspection; the `./memories-archiver-state` bind mount stays writable.
 
 ```yaml
 services:
@@ -84,7 +84,7 @@ services:
       ARCHIVE_DB_PATH: /var/lib/memories-archiver/memories_archiver.sqlite3
     volumes:
       - "${EXTERNAL_PATH:?Set EXTERNAL_PATH in .env}:/external:ro"
-      - memories-archiver-status:/var/lib/memories-archiver
+      - ./memories-archiver-state:/var/lib/memories-archiver
     ports:
       - "127.0.0.1:8884:8884"
     healthcheck:
@@ -93,10 +93,9 @@ services:
       timeout: 5s
       retries: 3
       start_period: 30s
-
-volumes:
-  memories-archiver-status:
 ```
+
+Add `./memories-archiver-state/` to `.gitignore` in the production directory.
 
 **Local build alternative:** replace only the `image:` line with this block, using the absolute path to the reviewed app directory containing the Dockerfile. Build with `podman-compose build memories-archiver` instead of pulling.
 
@@ -146,13 +145,13 @@ podman-compose config >/dev/null &&
 podman-compose up -d --no-deps --force-recreate memories-archiver
 ```
 
-Try the [workflow](#album-workflow) on a disposable album first. With everything in the same `compose.yml`, normal `podman-compose up -d` and `podman-compose down` now include MemoriesArchiver. **`down` stops the whole stack**; avoid it during an active review or for an archiver-only change. Never use `down -v` or prune the status volume.
+Try the [workflow](#album-workflow) on a disposable album first. With everything in the same `compose.yml`, normal `podman-compose up -d` and `podman-compose down` now include MemoriesArchiver. **`down` stops the whole stack**; avoid it during an active review or for an archiver-only change. Never delete `./memories-archiver-state`.
 
 ### 8. Back up, update or roll back
 
-- Stop only the app with `podman-compose stop memories-archiver` before snapshotting the entire `memories-archiver-status` volume, including SQLite journals/WAL. Keep consistent backups of the media, Immich database, protected env files and marker snapshots. Restart with `podman-compose up -d --no-deps memories-archiver`.
+- Stop only the app with `podman-compose stop memories-archiver` before snapshotting `./memories-archiver-state`, including SQLite journals/WAL. Keep consistent backups of the media, Immich database, protected env files and marker snapshots. Restart with `podman-compose up -d --no-deps memories-archiver`.
 - To upgrade, record the old digest, update `ARCHIVE_IMAGE` in `.env`, pull as in step 6 and recreate as in step 7. Repeat the checks. For rollback, restore the previous digest and a compatible ledger snapshot if necessary. Reverting the image does not undo EXIF writes or Immich membership changes.
-- To remove the app, run `podman-compose stop memories-archiver`, identify the stopped archiver container with `podman ps -a`, and run `podman rm <archiver-container-id>` **before** removing its service block. Preserve the named volume and backups. Leave all Immich services and mounts intact.
+- To remove the app, run `podman-compose stop memories-archiver`, identify the stopped archiver container with `podman ps -a`, and run `podman rm <archiver-container-id>` **before** removing its service block. Preserve `./memories-archiver-state` and backups. Leave all Immich services and mounts intact.
 
 ## OAuth2 Proxy
 
@@ -179,7 +178,7 @@ OAUTH2_PROXY_COOKIE_SECURE=true
 OAUTH2_PROXY_REDIRECT_URL=https://archive.example.org/oauth2/callback
 ```
 
-3. Create the admin-managed `../oauth2_proxies_admin/proxies/memories_archiver_oauth2_proxy/emails` file, readable by the proxy, with one authorized email per line. Do not add a wildcard email domain or skip-auth routes. Merge these services and the volume into the existing `compose.yml`. Use a free host port in place of 12008 if needed. Point the trusted HTTPS frontend on this host at `127.0.0.1:12008`, preserving the host and setting forwarded headers itself.
+3. Create the admin-managed `../oauth2_proxies_admin/proxies/memories_archiver_oauth2_proxy/emails` file, readable by the proxy, with one authorized email per line. Do not add a wildcard email domain or skip-auth routes. Merge these services into the existing `compose.yml`. Use a free host port in place of 12008 if needed. Point the trusted HTTPS frontend on this host at `127.0.0.1:12008`, preserving the host and setting forwarded headers itself.
 
 ```yaml
 services:
@@ -216,7 +215,7 @@ services:
       ARCHIVE_DB_PATH: /var/lib/memories-archiver/memories_archiver.sqlite3
     volumes:
       - "${EXTERNAL_PATH:?Set EXTERNAL_PATH in .env}:/external:ro"
-      - memories-archiver-status:/var/lib/memories-archiver
+      - ./memories-archiver-state:/var/lib/memories-archiver
     healthcheck:
       test: ["CMD-SHELL", "curl -s -o /dev/null -w '%{http_code}' --max-time 4 http://127.0.0.1:8884/ | grep -qx 403"]
       interval: 30s
@@ -224,9 +223,6 @@ services:
       retries: 3
       start_period: 30s
     restart: always
-
-volumes:
-  memories-archiver-status:
 ```
 
 The two containers share **only their network namespace**. The proxy joins Immich’s network; the app listens on shared loopback and requires a nonempty `X-Forwarded-Email` from that loopback peer. The header is not a signed credential. Never publish 8884, use host networking, or put unrelated containers in that namespace or a shared pod. Use a Compose implementation supporting `network_mode: service:...` (for Podman, run without a shared pod). If switching from Basic auth, remove the old app port mapping and recreate the app. Step 5’s optional marker mounts still belong on the app only.
