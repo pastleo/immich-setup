@@ -21,13 +21,20 @@ jobs:
         id: build
         shell: bash
         run: |
-          image="ghcr.io/$(printf '%s' "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')/memories-archiver:sha-${{ github.sha }}"
+          version=$(sed -nE 's/^[[:space:]]*version: "([0-9]+\.[0-9]+\.[0-9]+)",$/\1/p' memories_archiver/mix.exs)
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
+          repo="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/memories-archiver"
+          image="$repo:sha-$GITHUB_SHA"
+          release="$repo:v$version"
+          grep -Fq "image: ghcr.io/pastleo/memories-archiver:v$version" memories_archiver/README.md || { echo 'Update the README image tag'; exit 1; }
           docker build \
-            --tag "$image" \
+            --tag "$image" --tag "$release" \
+            --label "org.opencontainers.image.version=$version" \
             --label "org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}" \
             --label "org.opencontainers.image.revision=${{ github.sha }}" \
             ./memories_archiver
           echo "image=$image" >> "$GITHUB_OUTPUT"
+          echo "release=$release" >> "$GITHUB_OUTPUT"
 
       - name: Verify built image
         shell: bash
@@ -52,8 +59,12 @@ jobs:
             echo "Failed to determine pushed digest" >&2
             exit 1
           fi
+          release="${{ steps.build.outputs.release }}"
+          docker push "$release"
           {
             echo "## memories-archiver image"
+            echo
+            echo "Compose: \`image: $release\`"
             echo
             echo "Pushed: ${image}@${digest}"
             echo

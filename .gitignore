@@ -5,4 +5,5 @@ bak
 compose.yml
 /memories_archiver.env
 .env.memories_archiver
+.env.memories_archiver_proxy
 /compose.prod.yml

@@ -1,10 +1,18 @@
 # MemoriesArchiver
 
+**Version 0.2.0** · Basic auth or OAuth2 Proxy. After the release build succeeds, use this line in `compose.yml`:
+
+```yaml
+image: ghcr.io/pastleo/memories-archiver:v0.2.0
+```
+
 Phoenix operator UI for one Immich external library. [Install in your existing Immich stack](#production-installation) or jump to the [album workflow](#album-workflow).
 
 ## Production installation
 
-Keep **one `compose.yml`**. Add a service under the existing `services:` and one volume under the existing `volumes:`. No override flags or production checkout are required for the published image. The only new configuration file is `.env.memories_archiver`, next to `compose.yml`.
+Keep **one `compose.yml`**. Add a service under the existing `services:` and one volume under the existing `volumes:`. No override flags or production checkout are required for the published image. Keep `.env.memories_archiver` next to `compose.yml`. OAuth2 Proxy also needs `.env.memories_archiver_proxy`.
+
+**Choose one authentication setup.** Steps 3–7 below use built-in Basic auth. For single sign-on, follow steps 1–2, use [OAuth2 Proxy](#oauth2-proxy) instead of steps 3–7, then follow the same backup guidance. Do not combine the two service definitions.
 
 ### 1. Check the existing stack
 
@@ -21,12 +29,12 @@ podman-compose config >/dev/null
 
 ### 2. Choose an image
 
-For the published Linux x86-64 image, use the digest from a trusted release. To publish your own, put the reviewed commit on GitHub `main`, then select **Actions → Build memories-archiver image → Run workflow → main**. The workflow needs package write access. It builds the Phoenix release, checks ExifTool, SQLite and curl, and publishes to GHCR. It does not deploy to the server. For a private package, run `podman login ghcr.io` as the deployment user with package read access. No host Elixir or ExifTool installation is needed.
+The Linux x86-64 image tag comes from `version` in `memories_archiver/mix.exs`. Each manual build publishes `v0.2.0` and `sha-<full-commit>` for the same image. Bump the version and update the examples before publishing a new release. To publish your own, put the reviewed commit on GitHub `main`, then select **Actions → Build memories-archiver image → Run workflow → main**. The workflow needs package write access. It builds the Phoenix release, checks ExifTool, SQLite and curl, and publishes to GHCR. It does not deploy to the server. For a private package, run `podman login ghcr.io` as the deployment user with package read access. No host Elixir or ExifTool installation is needed.
 
-Add this line to the **existing project `.env`**, replacing both placeholders with the lowercase owner and the 64 hexadecimal digits from the workflow summary. Keep the existing `EXTERNAL_PATH` and other Immich settings. Compose uses this file for YAML interpolation; the service env file in step 3 is separate.
+Both templates default to `v0.2.0`. To pin an immutable build instead, add this optional override to the **existing project `.env`**, replacing `<digest>` with the 64 hexadecimal digits from the workflow summary. **An existing `ARCHIVE_IMAGE` overrides the default**: remove it or update it when upgrading. Keep the existing `EXTERNAL_PATH` and other Immich settings. Compose uses this file for YAML interpolation; the service env file in step 3 is separate.
 
 ```dotenv
-ARCHIVE_IMAGE=ghcr.io/<owner>/memories-archiver@sha256:<digest>
+ARCHIVE_IMAGE=ghcr.io/pastleo/memories-archiver@sha256:<digest>
 ```
 
 For a local build instead, skip `ARCHIVE_IMAGE` and use the alternative in step 4.
@@ -64,7 +72,7 @@ Merge this example into the existing file. **Do not duplicate the top-level keys
 ```yaml
 services:
   memories-archiver:
-    image: ${ARCHIVE_IMAGE:?Set ARCHIVE_IMAGE in .env}
+    image: ${ARCHIVE_IMAGE:-ghcr.io/pastleo/memories-archiver:v0.2.0}
     restart: always
     env_file:
       - ./.env.memories_archiver
@@ -145,6 +153,95 @@ Try the [workflow](#album-workflow) on a disposable album first. With everything
 - Stop only the app with `podman-compose stop memories-archiver` before snapshotting the entire `memories-archiver-status` volume, including SQLite journals/WAL. Keep consistent backups of the media, Immich database, protected env files and marker snapshots. Restart with `podman-compose up -d --no-deps memories-archiver`.
 - To upgrade, record the old digest, update `ARCHIVE_IMAGE` in `.env`, pull as in step 6 and recreate as in step 7. Repeat the checks. For rollback, restore the previous digest and a compatible ledger snapshot if necessary. Reverting the image does not undo EXIF writes or Immich membership changes.
 - To remove the app, run `podman-compose stop memories-archiver`, identify the stopped archiver container with `podman ps -a`, and run `podman rm <archiver-container-id>` **before** removing its service block. Preserve the named volume and backups. Leave all Immich services and mounts intact.
+
+## OAuth2 Proxy
+
+Requires an image built with `ARCHIVE_AUTH` support; the original `4c19081` release requires Basic auth. Do not blank the password to disable it. Basic auth remains the default if `ARCHIVE_AUTH` is absent. In proxy mode, **every allowed email has full operator access**, including media edits and Immich API operations.
+
+1. Keep the project `.env` and check any optional `ARCHIVE_IMAGE` override from step 2. Create `.env.memories_archiver` with mode 0600 as in step 3. Use this variant, not the Basic auth template. Keep the same `SECRET_KEY_BASE` when migrating. Fill all empty values privately.
+
+```dotenv
+ARCHIVE_AUTH=oauth2-proxy
+SECRET_KEY_BASE=
+IMMICH_KEY=
+LIBRARY_ID=
+```
+
+2. Create a separate mode-0600 `.env.memories_archiver_proxy` beside it. Adapt your existing proxy settings; this example uses GitHub. Register the exact HTTPS callback with the provider, set a unique cookie secret (generate locally with `openssl rand -base64 32`), and replace the example hostname. Do not share Immich’s `.env` or the app’s secrets with the proxy.
+
+```dotenv
+OAUTH2_PROXY_PROVIDER=github
+OAUTH2_PROXY_CLIENT_ID=
+OAUTH2_PROXY_CLIENT_SECRET=
+OAUTH2_PROXY_COOKIE_SECRET=
+OAUTH2_PROXY_COOKIE_NAME=_memories_archiver_oauth
+OAUTH2_PROXY_COOKIE_SECURE=true
+OAUTH2_PROXY_REDIRECT_URL=https://archive.example.org/oauth2/callback
+```
+
+3. Create the admin-managed `../oauth2_proxies_admin/proxies/memories_archiver_oauth2_proxy/emails` file, readable by the proxy, with one authorized email per line. Do not add a wildcard email domain or skip-auth routes. Merge these services and the volume into the existing `compose.yml`. Use a free host port in place of 12008 if needed. Point the trusted HTTPS frontend on this host at `127.0.0.1:12008`, preserving the host and setting forwarded headers itself.
+
+```yaml
+services:
+  memories-archiver-proxy:
+    image: quay.io/oauth2-proxy/oauth2-proxy:v7.15.6
+    container_name: memories_archiver_oauth2_proxy
+    env_file:
+      - ./.env.memories_archiver_proxy
+    environment:
+      OAUTH2_PROXY_HTTP_ADDRESS: "0.0.0.0:4180"
+      OAUTH2_PROXY_UPSTREAMS: http://127.0.0.1:8884
+      OAUTH2_PROXY_REVERSE_PROXY: "true"
+      OAUTH2_PROXY_PASS_USER_HEADERS: "true"
+      OAUTH2_PROXY_PASS_BASIC_AUTH: "false"
+      OAUTH2_PROXY_AUTHENTICATED_EMAILS_FILE: /allowed/emails
+    volumes:
+      - ../oauth2_proxies_admin/proxies/memories_archiver_oauth2_proxy:/allowed:ro
+    ports:
+      - "127.0.0.1:12008:4180"
+    restart: always
+
+  memories-archiver:
+    image: ${ARCHIVE_IMAGE:-ghcr.io/pastleo/memories-archiver:v0.2.0}
+    depends_on:
+      - memories-archiver-proxy
+    network_mode: service:memories-archiver-proxy
+    env_file:
+      - ./.env.memories_archiver
+    environment:
+      ARCHIVE_BIND: 127.0.0.1
+      PORT: "8884"
+      IMMICH_URL: http://immich-server:2283
+      MEMORIES: /external
+      ARCHIVE_DB_PATH: /var/lib/memories-archiver/memories_archiver.sqlite3
+    volumes:
+      - "${EXTERNAL_PATH:?Set EXTERNAL_PATH in .env}:/external:ro"
+      - memories-archiver-status:/var/lib/memories-archiver
+    healthcheck:
+      test: ["CMD-SHELL", "curl -s -o /dev/null -w '%{http_code}' --max-time 4 http://127.0.0.1:8884/ | grep -qx 403"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    restart: always
+
+volumes:
+  memories-archiver-status:
+```
+
+The two containers share **only their network namespace**. The proxy joins Immich’s network; the app listens on shared loopback and requires a nonempty `X-Forwarded-Email` from that loopback peer. The header is not a signed credential. Never publish 8884, use host networking, or put unrelated containers in that namespace or a shared pod. Use a Compose implementation supporting `network_mode: service:...` (for Podman, run without a shared pod). If switching from Basic auth, remove the old app port mapping and recreate the app. Step 5’s optional marker mounts still belong on the app only.
+
+4. Start the pair and check both layers. Recreate the app whenever replacing the proxy so it joins the new namespace.
+
+```sh
+podman-compose config >/dev/null &&
+podman-compose pull memories-archiver-proxy memories-archiver &&
+podman-compose up -d memories-archiver-proxy memories-archiver
+podman-compose exec -T memories-archiver curl -sS -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8884/
+curl -sS -o /dev/null -w '%{http_code}\n' http://127.0.0.1:12008/
+```
+
+The app probe must return **403** without a proxy identity. The second probe should show a sign-in page or redirect, never albums. Check in a private browser via HTTPS: a denied account cannot enter, and an allowed account sees Albums without a Basic prompt. Verify the library and permissions before enabling edits as in step 7. Read-only media still permits Immich API operations. To return to Basic auth, restore the entire Basic service and its 401 health check, remove `ARCHIVE_AUTH`, and set a strong `ARCHIVE_PASSWORD`.
 
 ## Album workflow
 

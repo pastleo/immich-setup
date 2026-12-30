@@ -44,6 +44,37 @@ defmodule MemoriesArchiverPagesTest do
     refute complete =~ "Done · 2"
   end
 
+  @tag :tmp_dir
+  test "only a local proxy with an email can replace Basic auth in proxy mode", %{tmp_dir: tmp} do
+    auth_vars = ~w(ARCHIVE_AUTH ARCHIVE_PASSWORD MEMORIES ARCHIVE_DB_PATH)
+    saved = Map.take(System.get_env(), auth_vars)
+
+    on_exit(fn ->
+      Enum.each(auth_vars, &System.delete_env/1)
+      System.put_env(saved)
+    end)
+
+    System.put_env("MEMORIES", tmp)
+    System.put_env("ARCHIVE_DB_PATH", Path.join(tmp, "db"))
+    Catalog.setup()
+
+    request = fn ip, email ->
+      conn = Plug.Test.conn(:get, "/")
+      conn = if email, do: Plug.Conn.put_req_header(conn, "x-forwarded-email", email), else: conn
+      MemoriesArchiver.Endpoint.call(%{conn | remote_ip: ip}, []).status
+    end
+
+    local = {127, 0, 0, 1}
+    System.delete_env("ARCHIVE_AUTH")
+    System.put_env("ARCHIVE_PASSWORD", "fixture")
+    assert request.(local, "leo@example.org") == 401
+    System.put_env("ARCHIVE_AUTH", "oauth2-proxy")
+    assert request.(local, nil) == 403
+    assert request.({10, 0, 0, 2}, "leo@example.org") == 403
+    System.delete_env("ARCHIVE_PASSWORD")
+    assert request.(local, "leo@example.org") == 200
+  end
+
   test "empty sync stage has indeterminate progress" do
     alias MemoriesArchiver.Jobs
     parent = self()

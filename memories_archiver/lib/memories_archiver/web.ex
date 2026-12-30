@@ -54,10 +54,23 @@ defmodule MemoriesArchiver.Endpoint do
 
   plug(MemoriesArchiver.Router)
 
-  defp auth(conn, _),
-    do:
-      Plug.BasicAuth.basic_auth(conn,
-        username: "leo",
-        password: System.fetch_env!("ARCHIVE_PASSWORD")
-      )
+  defp auth(conn, _) do
+    case System.get_env("ARCHIVE_AUTH", "basic") do
+      "basic" ->
+        Plug.BasicAuth.basic_auth(conn,
+          username: "leo",
+          password: System.fetch_env!("ARCHIVE_PASSWORD")
+        )
+
+      "oauth2-proxy" ->
+        # Trust only the proxy sharing our private loopback, never forwarded IPs.
+        with {127, 0, 0, 1} <- conn.remote_ip,
+             [email] <- get_req_header(conn, "x-forwarded-email"),
+             true <- String.trim(email) != "" do
+          conn
+        else
+          _ -> conn |> send_resp(403, "Forbidden") |> halt()
+        end
+    end
+  end
 end
