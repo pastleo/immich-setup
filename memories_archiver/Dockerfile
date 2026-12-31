@@ -10,7 +10,7 @@ COPY . .
 RUN mix release
 
 FROM docker.io/library/debian:trixie-slim
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates libssl3t64 libncurses6 libstdc++6 libimage-exiftool-perl sqlite3 curl && rm -rf /var/lib/apt/lists/* \
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates libssl3t64 libncurses6 libstdc++6 libimage-exiftool-perl sqlite3 curl findutils && rm -rf /var/lib/apt/lists/* \
     && install -d /var/lib/memories-archiver
 ENV LANG=C.UTF-8
 WORKDIR /app

@@ -1,5 +1,7 @@
 defmodule MemoriesArchiver.Catalog do
   @moduledoc "Filesystem inventory and SQLite completion ledger."
+  @album_snapshot {__MODULE__, :album_snapshot}
+  @discovery_error "Could not scan files. Check that the Memories folder is available and readable."
   def root, do: System.fetch_env!("MEMORIES") |> Path.expand()
   def level, do: System.get_env("EXTERNAL_LIBRARY_ALBUM_LEVEL", "2") |> String.to_integer()
 
@@ -18,26 +20,134 @@ defmodule MemoriesArchiver.Catalog do
     )
   end
 
-  def albums(root, level),
-    do:
-      walk(root, :dirs)
-      |> Enum.map(&Path.relative_to(&1, root))
-      |> Enum.filter(&album_depth?(Path.split(&1), level))
-      |> Enum.sort()
+  def albums(root, level) do
+    case File.lstat(root) do
+      {:ok, %{type: :directory}} -> :ok
+      _ -> raise @discovery_error
+    end
+
+    {output, status} =
+      System.cmd(
+        "find",
+        [
+          "-P",
+          ".",
+          "-mindepth",
+          "1",
+          "-name",
+          ".*",
+          "-prune",
+          "-o",
+          "-type",
+          "d",
+          "-printf",
+          "%P\\0"
+        ],
+        cd: root,
+        stderr_to_stdout: true
+      )
+
+    if status != 0 do
+      raise "GNU find album discovery failed (exit #{status})"
+    end
+
+    output
+    |> String.split(<<0>>, trim: true)
+    |> Enum.filter(&album_depth?(Path.split(&1), level))
+    |> Enum.sort()
+  end
+
+  def cached_albums(root, level) do
+    key = {Path.expand(root), level}
+
+    case snapshot_albums(key) do
+      {:ok, albums} -> {:ok, albums}
+      :error -> load_albums(key, root, level, false)
+    end
+  end
+
+  def refresh_albums(root, level) do
+    load_albums({Path.expand(root), level}, root, level, true)
+  end
+
+  def missing_album?(root, name, level) do
+    album_path_status(root, name, level) == :missing
+  end
+
+  defp snapshot_albums(key) do
+    case :persistent_term.get(@album_snapshot, %{}) do
+      %{^key => albums} -> {:ok, albums}
+      _ -> :error
+    end
+  end
+
+  defp load_albums(key, root, level, refresh?) do
+    lock = {__MODULE__, self()}
+
+    discover = fn ->
+      case {refresh?, snapshot_albums(key)} do
+        {false, {:ok, albums}} ->
+          {:ok, albums}
+
+        _ ->
+          discover_and_store(key, root, level)
+      end
+    end
+
+    result = :global.trans(lock, discover, [node()])
+
+    case result do
+      :aborted -> {:error, @discovery_error}
+      {:aborted, _reason} -> {:error, @discovery_error}
+      result -> result
+    end
+  end
+
+  defp discover_and_store(key, root, level) do
+    case discover_albums(root, level) do
+      {:ok, albums} ->
+        snapshot = :persistent_term.get(@album_snapshot, %{})
+        :persistent_term.put(@album_snapshot, Map.put(snapshot, key, albums))
+        {:ok, albums}
+
+      {:error, _} = error ->
+        error
+    end
+  end
+
+  defp discover_albums(root, level) do
+    {:ok, albums(root, level)}
+  rescue
+    _ -> {:error, @discovery_error}
+  catch
+    _, _ -> {:error, @discovery_error}
+  end
 
   defp album_depth?(parts, level), do: length(parts) == 2 or length(parts) >= level
 
   # Validate only the requested directory chain, not the entire library per batch.
-  def album?(root, name, level) do
+  def album?(root, name, level), do: album_path_status(root, name, level) == :ok
+
+  defp album_path_status(root, name, level) do
     parts = String.split(name, "/")
 
-    album_depth?(parts, level) and
-      Enum.all?(parts, fn part ->
-        part != "" and not String.starts_with?(part, ".") and not String.contains?(part, <<0>>)
-      end) and
-      parts
-      |> Enum.scan(root, fn part, dir -> Path.join(dir, part) end)
-      |> Enum.all?(&match?({:ok, %{type: :directory}}, File.lstat(&1)))
+    if album_depth?(parts, level) and
+         Enum.all?(parts, fn part ->
+           part != "" and not String.starts_with?(part, ".") and
+             not String.contains?(part, <<0>>)
+         end) do
+      paths = [root | Enum.scan(parts, root, fn part, dir -> Path.join(dir, part) end)]
+
+      Enum.reduce_while(paths, :ok, fn path, :ok ->
+        case File.lstat(path) do
+          {:ok, %{type: :directory}} -> {:cont, :ok}
+          {:error, :enoent} -> {:halt, :missing}
+          _ -> {:halt, :invalid}
+        end
+      end)
+    else
+      :invalid
+    end
   end
 
   def files(path), do: walk(path, :files) |> Enum.map(&Path.relative_to(&1, path)) |> Enum.sort()

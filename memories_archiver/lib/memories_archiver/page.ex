@@ -1,6 +1,15 @@
 defmodule MemoriesArchiver.Page do
   use Phoenix.Controller, formats: [:html], layouts: []
   alias MemoriesArchiver.{Catalog, Jobs, Workflow}
+
+  @list_paths [
+    "/",
+    "/needs-checking-albums",
+    "/checked-but-not-synced-albums",
+    "/done-albums"
+  ]
+  @files_scan_error "Files scan failed: Could not scan files. Check that the Memories folder is available and readable."
+  @library_scan_error "Scan failed: Could not scan files. Check that the Memories folder is available and readable."
   defp e(x), do: x |> to_string() |> Phoenix.HTML.html_escape() |> Phoenix.HTML.safe_to_string()
   defp url(n), do: "/albums/" <> Base.url_encode64(n, padding: false)
 
@@ -22,10 +31,11 @@ defmodule MemoriesArchiver.Page do
 
   defp page(conn, title, body, refresh, action \\ "") do
     queue = conn.request_path == "/"
+    listing = action != ""
 
     heading =
-      if queue do
-        "<div class='queue-head'><h1>#{e(title)}</h1><nav class='queue-action'>#{action}</nav></div>"
+      if listing do
+        "<div class='queue-head'><h1>#{e(title)}</h1><div class='queue-action'>#{action}</div></div>"
       else
         "<h1>#{e(title)}</h1>"
       end
@@ -119,9 +129,16 @@ defmodule MemoriesArchiver.Page do
       "<span class='badge#{if :checked in fs, do: " yes"}'>#{if :checked in fs, do: "EXIF: Checked", else: "EXIF: Not checked"}</span><span class='badge#{if :synced in fs, do: " yes"}'>#{if :synced in fs, do: "Immich: Synced", else: "Immich: Not synced"}</span>"
 
   defp groups do
+    case Catalog.cached_albums(Catalog.root(), Catalog.level()) do
+      {:ok, albums} -> {:ok, groups_for(albums)}
+      {:error, message} -> {:error, message}
+    end
+  end
+
+  defp groups_for(albums) do
     marks = review_marks()
 
-    Catalog.albums(Catalog.root(), Catalog.level())
+    albums
     |> Enum.map(&{&1, album_flags(marks, &1)})
     |> Enum.group_by(fn {_, fs} ->
       cond do
@@ -156,39 +173,87 @@ defmodule MemoriesArchiver.Page do
     group(key, title, Enum.take(albums, limit), length(albums), more)
   end
 
-  def show(conn, params) do
-    groups = groups()
-    unchecked = Map.get(groups, :unchecked, [])
-    ready = Map.get(groups, :ready, [])
-    done = Map.get(groups, :done, [])
+  defp scan_return_fields(path, current_page, per_page) do
+    "<input type='hidden' name='return_to' value='#{e(path)}'>" <>
+      if path == "/",
+        do: "",
+        else:
+          "<input type='hidden' name='page' value='#{current_page}'><input type='hidden' name='per_page' value='#{per_page}'>"
+  end
 
-    done_group =
-      if done != [] and unchecked == [] and ready == [] do
-        home_group("done complete", "All albums checked and synced", done, "/done-albums")
-      else
-        home_group(:done, "Done", done, "/done-albums")
-      end
+  defp scan_panels(unchecked, path, current_page, per_page) do
+    files = form("/scan-files", "Scan files", scan_return_fields(path, current_page, per_page))
 
-    {scan, scan_help} =
+    library =
       if unchecked == [] do
-        {form("/scan", "Scan library in Immich"), ""}
+        form(
+          "/scan",
+          "Scan library in Immich",
+          scan_return_fields(path, current_page, per_page)
+        )
       else
-        {"<button disabled>Scan library in Immich</button>",
-         "<p class='scan-help'>Finish checking all albums before scanning. Immich may save capture dates from EXIF in its database when it indexes files. Later corrections to the files may not carry over.</p>"}
+        "<button disabled>Scan library in Immich</button>"
       end
 
-    page(
-      conn,
-      "Albums",
-      """
-      #{scan_help}#{notice(params)}
-      #{home_group(:unchecked, "Needs checking", unchecked, "/needs-checking-albums")}
-      #{home_group(:ready, "Checked · Not synced", ready, "/checked-but-not-synced-albums")}
-      #{done_group}
-      """,
-      false,
-      scan
-    )
+    controls =
+      "<nav class='queue-action scan-actions' aria-label='Library scans'>#{files}#{library}</nav>"
+
+    help =
+      if unchecked == [] do
+        ""
+      else
+        "<p class='scan-help'>Finish checking all albums before scanning. Immich may save capture dates from EXIF in its database when it indexes files. Later corrections to the files may not carry over.</p>"
+      end
+
+    {controls, help}
+  end
+
+  defp discovery_error(conn, message, params) do
+    path = if conn.request_path in @list_paths, do: conn.request_path, else: "/"
+    page_size = bounded_page_size(params["per_page"], per_page(%{}))
+    fields = scan_return_fields(path, positive_integer(params["page"], 1), page_size)
+
+    body =
+      "<p role='status'>#{e(message)}</p><p>Choose Scan files to retry discovery. The last good album list is kept when a refresh fails.</p>" <>
+        form("/scan-files", "Scan files", fields)
+
+    conn
+    |> put_status(503)
+    |> page("Albums unavailable", body, false)
+  end
+
+  def show(conn, params) do
+    case groups() do
+      {:ok, groups} ->
+        unchecked = Map.get(groups, :unchecked, [])
+        ready = Map.get(groups, :ready, [])
+        done = Map.get(groups, :done, [])
+
+        done_group =
+          if done != [] and unchecked == [] and ready == [] do
+            home_group("done complete", "All albums checked and synced", done, "/done-albums")
+          else
+            home_group(:done, "Done", done, "/done-albums")
+          end
+
+        {scan, scan_help} = scan_panels(unchecked, "/", 1, home_page_size())
+
+        page(
+          conn,
+          "Albums",
+          """
+          #{scan_help}#{notice(params)}
+          #{home_group(:unchecked, "Needs checking", unchecked, "/needs-checking-albums")}
+          #{home_group(:ready, "Checked · Not synced", ready, "/checked-but-not-synced-albums")}
+          #{done_group}
+          """,
+          false,
+          scan
+        )
+
+      {:error, message} ->
+        discovery_error(conn, message, params)
+    end
   end
 
   def needs_checking(conn, params), do: category(conn, params, :unchecked)
@@ -203,19 +268,29 @@ defmodule MemoriesArchiver.Page do
         :done -> {"Done", "/done-albums"}
       end
 
-    albums = Map.get(groups(), key, [])
-    total = length(albums)
-    per_page = per_page(params)
-    pages = max(div(total + per_page - 1, per_page), 1)
-    requested_page = positive_integer(params["page"], 1)
-    current_page = min(requested_page, pages)
-    visible = albums |> Enum.drop((current_page - 1) * per_page) |> Enum.take(per_page)
+    case groups() do
+      {:ok, all_groups} ->
+        albums = Map.get(all_groups, key, [])
+        unchecked = Map.get(all_groups, :unchecked, [])
+        total = length(albums)
+        per_page = per_page(params)
+        pages = max(div(total + per_page - 1, per_page), 1)
+        requested_page = positive_integer(params["page"], 1)
+        current_page = min(requested_page, pages)
+        visible = albums |> Enum.drop((current_page - 1) * per_page) |> Enum.take(per_page)
+        {scan, scan_help} = scan_panels(unchecked, path, current_page, per_page)
 
-    body =
-      group(key, title, visible, total, "") <>
-        pagination(path, current_page, pages, per_page)
+        body =
+          scan_help <>
+            notice(params) <>
+            group(key, title, visible, total, "") <>
+            pagination(path, current_page, pages, per_page)
 
-    page(conn, title, body, false)
+        page(conn, title, body, false, scan)
+
+      {:error, message} ->
+        discovery_error(conn, message, params)
+    end
   end
 
   defp home_page_size do
@@ -270,35 +345,92 @@ defmodule MemoriesArchiver.Page do
   end
 
   defp notice(params), do: case_notice(params["notice"])
-  defp case_notice(nil), do: ""
-  defp case_notice(n), do: "<p role='status'>#{e(n)}</p>"
+  defp case_notice(n) when is_binary(n), do: "<p role='status'>#{e(n)}</p>"
+  defp case_notice(_), do: ""
 
-  def scan(conn, _) do
+  def scan_files(conn, params) do
     result =
       Jobs.exclusive(fn ->
-        if Map.has_key?(groups(), :unchecked) do
-          :unchecked
-        else
-          MemoriesArchiver.scan()
-          :requested
+        Catalog.refresh_albums(Catalog.root(), Catalog.level())
+      end)
+
+    message =
+      case result do
+        {:ok, _} -> "Files scanned. Album list refreshed."
+        {:error, _} -> @files_scan_error
+        :busy -> "Finish the current operation before scanning files."
+        _ -> "Files scan failed. Please retry."
+      end
+
+    redirect(conn, to: list_location(params, message))
+  rescue
+    _ ->
+      redirect(conn, to: list_location(params, @files_scan_error))
+  end
+
+  defp list_location(params, message) do
+    path = if params["return_to"] in @list_paths, do: params["return_to"], else: "/"
+
+    query =
+      if path == "/" do
+        %{"notice" => message}
+      else
+        %{
+          "page" => positive_integer(params["page"], 1),
+          "per_page" => bounded_page_size(params["per_page"], per_page(%{})),
+          "notice" => message
+        }
+      end
+
+    path <> "?" <> URI.encode_query(query)
+  end
+
+  def scan(conn, params) do
+    result =
+      Jobs.exclusive(fn ->
+        case Catalog.refresh_albums(Catalog.root(), Catalog.level()) do
+          {:ok, albums} ->
+            if Map.has_key?(groups_for(albums), :unchecked) do
+              :unchecked
+            else
+              MemoriesArchiver.scan()
+              :requested
+            end
+
+          {:error, message} ->
+            {:error, message}
         end
       end)
 
     case result do
       :unchecked ->
-        redirect(conn, to: "/?notice=Finish+unchecked+albums+before+scanning.")
+        redirect(conn, to: list_location(params, "Finish unchecked albums before scanning."))
 
       :busy ->
-        redirect(conn, to: "/?notice=Finish+the+current+operation+before+scanning.")
+        redirect(
+          conn,
+          to: list_location(params, "Finish the current operation before scanning.")
+        )
+
+      {:error, _} ->
+        redirect(conn, to: list_location(params, @library_scan_error))
 
       :requested ->
-        redirect(conn,
-          to: "/?notice=Scan+requested.+Wait+for+Immich+to+index+new+files+before+syncing."
+        redirect(
+          conn,
+          to:
+            list_location(
+              params,
+              "Scan requested. Wait for Immich to index new files before syncing."
+            )
         )
     end
   rescue
     _ ->
-      redirect(conn, to: "/?notice=Scan+failed.+Check+Immich+connectivity+and+API+permissions.")
+      redirect(
+        conn,
+        to: list_location(params, "Scan failed. Check Immich connectivity and API permissions.")
+      )
   end
 
   defp resolve(id) do
@@ -306,6 +438,27 @@ defmodule MemoriesArchiver.Page do
          true <- String.valid?(n),
          true <- Catalog.album?(Catalog.root(), n, Catalog.level()),
          do: {:ok, n, Path.join(Catalog.root(), n)}
+  end
+
+  defp missing_album?(id) do
+    with {:ok, name} <- Base.url_decode64(id, padding: false),
+         true <- String.valid?(name),
+         true <- Catalog.missing_album?(Catalog.root(), name, Catalog.level()) do
+      true
+    else
+      _ -> false
+    end
+  end
+
+  defp missing_album(conn) do
+    body =
+      "<p role='status'>This album was in the last file snapshot, but its folder is no longer available. Use Scan files to refresh the list; missing folders cannot be checked or synced.</p>" <>
+        form("/scan-files", "Scan files", "<input type='hidden' name='return_to' value='/'>") <>
+        "<form method='get' action='/'><button type='submit'>Return to albums</button></form>"
+
+    conn
+    |> put_status(404)
+    |> page("Album no longer available", body, false)
   end
 
   def album(conn, %{"id" => id} = p) do
@@ -344,7 +497,11 @@ defmodule MemoriesArchiver.Page do
         )
 
       _ ->
-        send_resp(conn, 404, "Album not found")
+        if missing_album?(id) do
+          missing_album(conn)
+        else
+          send_resp(conn, 404, "Album not found")
+        end
     end
   end
 

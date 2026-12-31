@@ -19,6 +19,7 @@ defmodule MemoriesArchiver.Router do
     get("/checked-but-not-synced-albums", MemoriesArchiver.Page, :checked_not_synced)
     get("/done-albums", MemoriesArchiver.Page, :done)
     post("/scan", MemoriesArchiver.Page, :scan)
+    post("/scan-files", MemoriesArchiver.Page, :scan_files)
     get("/albums/:id/progress", MemoriesArchiver.Page, :status)
     get("/albums/:id", MemoriesArchiver.Page, :album)
     post("/albums/:id/presence", MemoriesArchiver.Page, :presence)

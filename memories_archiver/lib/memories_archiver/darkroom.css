@@ -857,3 +857,33 @@ footer a {
 .meter .picker{min-width:0;max-width:100%}
 .meter .offset,.date-editor .offset{flex:1 1 220px}
 .zone-help{flex-basis:100%;color:var(--dim)}
+
+/* Keep both library actions side-by-side without overflowing narrow screens. */
+.scan-actions {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.75fr);
+  flex: 1 1 auto;
+  justify-content: stretch;
+  gap: 8px;
+  min-width: 0;
+}
+.scan-actions form {
+  min-width: 0;
+}
+.scan-actions button {
+  width: 100%;
+  min-width: 0;
+  height: auto;
+  white-space: normal;
+}
+@media (max-width: 380px) {
+  .scan-actions {
+    gap: 6px;
+  }
+  .pagination {
+    gap: 6px;
+  }
+  .page-number {
+    white-space: nowrap;
+  }
+}

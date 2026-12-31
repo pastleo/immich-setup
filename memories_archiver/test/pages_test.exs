@@ -44,6 +44,7 @@ defmodule MemoriesArchiverPagesTest do
       Catalog.mark!(Catalog.db(), name, :checked)
     end
 
+    assert {:ok, _} = Catalog.refresh_albums(root, 2)
     Catalog.mark!(Catalog.db(), "2024/Trip", :synced)
     mixed = queue.()
     refute mixed =~ title
@@ -186,6 +187,7 @@ defmodule MemoriesArchiverPagesTest do
     Catalog.mark!(Catalog.db(), album <> "/nested", :checked)
     assert fetch.("/").resp_body =~ "<button>Scan library in Immich"
     for name <- ["2000/Done", "2001/Todo", "2025/Ready"], do: File.mkdir_p!(Path.join(root, name))
+    assert {:ok, _} = Catalog.refresh_albums(root, 2)
     Catalog.mark!(Catalog.db(), "2000/Done", :checked)
     Catalog.mark!(Catalog.db(), "2000/Done", :synced)
     Catalog.mark!(Catalog.db(), "2025/Ready", :checked)
@@ -287,6 +289,274 @@ defmodule MemoriesArchiverPagesTest do
   end
 
   @tag :tmp_dir
+  test "lists reuse directory snapshots but reread marks until explicitly refreshed", %{
+    tmp_dir: tmp
+  } do
+    with_library(tmp, fn root ->
+      File.mkdir_p!(Path.join(root, "2024/One"))
+      assert fetch("/").resp_body =~ "2024/One"
+
+      File.mkdir_p!(Path.join(root, "2024/Two"))
+      refute fetch("/").resp_body =~ "2024/Two"
+      refute fetch("/needs-checking-albums").resp_body =~ "2024/Two"
+
+      Catalog.mark!(Catalog.db(), "2024/One", :checked)
+      Catalog.mark!(Catalog.db(), "2024/One", :synced)
+      assert fetch("/done-albums").resp_body =~ "2024/One"
+
+      assert {:ok, _} = Catalog.refresh_albums(root, 2)
+      assert fetch("/").resp_body =~ "2024/Two"
+      assert fetch("/needs-checking-albums").resp_body =~ "2024/Two"
+    end)
+  end
+
+  @tag :tmp_dir
+  test "all library lists offer both scan controls with a global unchecked gate", %{
+    tmp_dir: tmp
+  } do
+    with_library(tmp, fn root ->
+      for name <- ["2024/Todo", "2025/Ready", "2026/Done"] do
+        File.mkdir_p!(Path.join(root, name))
+      end
+
+      for name <- ["2025/Ready", "2026/Done"], do: Catalog.mark!(Catalog.db(), name, :checked)
+      Catalog.mark!(Catalog.db(), "2026/Done", :synced)
+
+      paths = [
+        "/",
+        "/needs-checking-albums",
+        "/checked-but-not-synced-albums",
+        "/done-albums"
+      ]
+
+      for path <- paths do
+        body = fetch(path).resp_body
+        assert body =~ "action='/scan-files'", path
+        assert body =~ "<button>Scan files</button>", path
+        assert body =~ "<button disabled>Scan library in Immich</button>", path
+        assert body =~ "Finish checking all albums before scanning.", path
+      end
+
+      Catalog.mark!(Catalog.db(), "2024/Todo", :checked)
+
+      for path <- paths do
+        body = fetch(path).resp_body
+        assert body =~ "<button>Scan library in Immich</button>", path
+        refute body =~ "Finish checking all albums before scanning.", path
+      end
+
+      assert fetch("/?notice%5Bbad%5D=1").status == 200
+    end)
+  end
+
+  @tag :tmp_dir
+  test "scan files refreshes only directories and safely returns to the current list", %{
+    tmp_dir: tmp
+  } do
+    with_library(tmp, fn root ->
+      File.mkdir_p!(Path.join(root, "2024/One"))
+      file = Path.join(root, "2024/One/one.jpg")
+      File.write!(file, "unchanged")
+      assert fetch("/needs-checking-albums").status == 200
+      before = Catalog.flags(Catalog.db())
+      File.mkdir_p!(Path.join(root, "2024/Two"))
+
+      response =
+        MemoriesArchiver.Page.scan_files(Plug.Test.conn(:post, "/scan-files"), %{
+          "return_to" => "/needs-checking-albums",
+          "page" => "2",
+          "per_page" => "10"
+        })
+
+      location = hd(Plug.Conn.get_resp_header(response, "location"))
+      uri = URI.parse(location)
+      query = URI.decode_query(uri.query || "")
+      assert uri.path == "/needs-checking-albums"
+      assert query["page"] == "2"
+      assert query["per_page"] == "10"
+      assert query["notice"] =~ "refreshed"
+      assert {:ok, ["2024/One", "2024/Two"]} = Catalog.cached_albums(root, 2)
+      assert Catalog.flags(Catalog.db()) == before
+      assert File.read!(file) == "unchanged"
+
+      unsafe =
+        MemoriesArchiver.Page.scan_files(Plug.Test.conn(:post, "/scan-files"), %{
+          "return_to" => "https://outside.example",
+          "page" => "2;invalid",
+          "per_page" => %{"bad" => "1"}
+        })
+
+      unsafe_uri = unsafe |> Plug.Conn.get_resp_header("location") |> hd() |> URI.parse()
+      assert unsafe_uri.path == "/"
+      refute unsafe_uri.query =~ "outside"
+      refute unsafe_uri.query =~ "invalid"
+
+      File.rm_rf!(root)
+
+      failed =
+        MemoriesArchiver.Page.scan_files(Plug.Test.conn(:post, "/scan-files"), %{
+          "return_to" => "/done-albums",
+          "page" => "3",
+          "per_page" => "20"
+        })
+
+      failed_location = hd(Plug.Conn.get_resp_header(failed, "location"))
+      failed_query = failed_location |> URI.parse() |> Map.fetch!(:query) |> URI.decode_query()
+      assert failed_query["page"] == "3"
+      assert failed_query["per_page"] == "20"
+
+      assert failed_query["notice"] ==
+               "Files scan failed: Could not scan files. Check that the Memories folder is available and readable."
+
+      refute failed_query["notice"] =~ root
+      assert {:ok, ["2024/One", "2024/Two"]} = Catalog.cached_albums(root, 2)
+    end)
+  end
+
+  @tag :tmp_dir
+  test "library scan forces discovery and reevaluates marks before Immich", %{tmp_dir: tmp} do
+    with_library(tmp, fn root ->
+      File.mkdir_p!(Path.join(root, "2024/Existing"))
+      Catalog.mark!(Catalog.db(), "2024/Existing", :checked)
+      Catalog.mark!(Catalog.db(), "2024/Existing", :synced)
+      assert fetch("/").status == 200
+
+      File.mkdir_p!(Path.join(root, "2024/New"))
+      response = MemoriesArchiver.Page.scan(Plug.Test.conn(:post, "/scan"), %{})
+      location = hd(Plug.Conn.get_resp_header(response, "location"))
+      assert location =~ "unchecked"
+      assert {:ok, ["2024/Existing", "2024/New"]} = Catalog.cached_albums(root, 2)
+
+      Catalog.mark!(Catalog.db(), "2024/New", :checked)
+      Catalog.uncheck!(Catalog.db(), "2024/Existing")
+
+      marked =
+        MemoriesArchiver.Page.scan(Plug.Test.conn(:post, "/scan"), %{})
+
+      assert hd(Plug.Conn.get_resp_header(marked, "location")) =~ "unchecked"
+    end)
+  end
+
+  @tag :tmp_dir
+  test "library scan rejects a symlink root without calling Immich", %{tmp_dir: tmp} do
+    with_library(tmp, fn root ->
+      album = "2024/Existing"
+      File.mkdir_p!(Path.join(root, album))
+      Catalog.mark!(Catalog.db(), album, :checked)
+      Catalog.mark!(Catalog.db(), album, :synced)
+      assert {:ok, [^album]} = Catalog.cached_albums(root, 2)
+
+      target = Path.join(tmp, "target")
+      File.mkdir_p!(target)
+      File.rm_rf!(root)
+      File.ln_s!(target, root)
+
+      previous_url = System.get_env("IMMICH_URL")
+      System.delete_env("IMMICH_URL")
+
+      on_exit(fn ->
+        if previous_url,
+          do: System.put_env("IMMICH_URL", previous_url),
+          else: System.delete_env("IMMICH_URL")
+      end)
+
+      response = MemoriesArchiver.Page.scan(Plug.Test.conn(:post, "/scan"), %{})
+      location = hd(Plug.Conn.get_resp_header(response, "location"))
+
+      notice =
+        location
+        |> URI.parse()
+        |> Map.fetch!(:query)
+        |> URI.decode_query()
+        |> Map.fetch!("notice")
+
+      assert notice ==
+               "Scan failed: Could not scan files. Check that the Memories folder is available and readable."
+
+      refute notice =~ "Immich"
+    end)
+  end
+
+  @tag :tmp_dir
+  test "cached missing albums offer recovery without opening invalid writes", %{tmp_dir: tmp} do
+    with_library(tmp, fn root ->
+      album = "2024/Gone"
+      dir = Path.join(root, album)
+      File.mkdir_p!(dir)
+      File.write!(Path.join(dir, "one.jpg"), "unchanged")
+      assert fetch("/").status == 200
+      id = Base.url_encode64(album, padding: false)
+      path = "/albums/" <> id
+      File.rm_rf!(dir)
+      assert {:ok, []} = Catalog.refresh_albums(root, 2)
+
+      missing = fetch(path)
+      assert missing.status == 404
+      assert missing.resp_body =~ "<style>"
+      assert missing.resp_body =~ "Scan files"
+      assert missing.resp_body =~ "action='/scan-files'"
+      assert missing.resp_body =~ "<form method='get' action='/'"
+      assert missing.resp_body =~ "Return to albums</button>"
+
+      assert MemoriesArchiver.Page.act(Plug.Test.conn(:post, path <> "/check"), %{
+               "id" => id,
+               "operation" => "check"
+             }).status == 404
+
+      assert MemoriesArchiver.Page.edit_date(Plug.Test.conn(:post, path <> "/date"), %{
+               "id" => id,
+               "file" => Base.url_encode64("one.jpg", padding: false),
+               "previous" => "",
+               "value" => "2024-01-01T00:00"
+             }).status == 404
+
+      assert fetch("/albums/" <> Base.url_encode64("not-cached", padding: false)).status == 404
+
+      outside = Path.join(tmp, "outside")
+      File.mkdir_p!(outside)
+      File.ln_s!(outside, dir)
+      symlink = fetch(path)
+      assert symlink.status == 404
+      refute symlink.resp_body =~ "action='/scan-files'"
+    end)
+  end
+
+  @tag :tmp_dir
+  test "missing album recovery never follows symlink ancestors", %{tmp_dir: tmp} do
+    with_library(tmp, fn root ->
+      album = "2024/Gone"
+      dir = Path.join(root, album)
+      File.mkdir_p!(dir)
+      assert fetch("/").status == 200
+
+      outside = Path.join(tmp, "outside")
+      File.mkdir_p!(outside)
+      File.rm_rf!(Path.join(root, "2024"))
+      File.ln_s!(outside, Path.join(root, "2024"))
+
+      response = fetch("/albums/" <> Base.url_encode64(album, padding: false))
+      assert response.status == 404
+      refute response.resp_body =~ "action='/scan-files'"
+    end)
+  end
+
+  @tag :tmp_dir
+  test "cold discovery errors are visible and the next list request retries", %{tmp_dir: tmp} do
+    with_library(tmp, fn root ->
+      File.rm_rf!(root)
+      failed = fetch("/")
+      assert failed.status == 503
+      assert failed.resp_body =~ "Could not scan files"
+      assert failed.resp_body =~ "action='/scan-files'"
+
+      File.mkdir_p!(Path.join(root, "2024/Retry"))
+      retry = fetch("/")
+      assert retry.status == 200
+      assert retry.resp_body =~ "2024/Retry"
+    end)
+  end
+
+  @tag :tmp_dir
   test "runtime album limit override controls home and category requests", %{tmp_dir: tmp} do
     with_library(tmp, fn root ->
       for i <- 0..5, do: File.mkdir_p!(Path.join(root, "2024/Todo#{i}"))
@@ -362,6 +632,7 @@ defmodule MemoriesArchiverPagesTest do
       for name <- ["2024/Todo20", "2025/Ready20", "2026/Done20"],
           do: File.rmdir!(Path.join(root, name))
 
+      assert {:ok, _} = Catalog.refresh_albums(root, 2)
       exact = fetch("/").resp_body
       assert more_count(exact) == 0
       assert exact =~ "Needs checking · 20"

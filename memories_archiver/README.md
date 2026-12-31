@@ -1,9 +1,9 @@
 # MemoriesArchiver
 
-**Version 0.3.0** · Basic auth or OAuth2 Proxy. After the release build succeeds, use this line in `compose.yml`:
+**Version 0.4.0** · Basic auth or OAuth2 Proxy. After the release build succeeds, use this line in `compose.yml`:
 
 ```yaml
-image: ghcr.io/pastleo/memories-archiver:v0.3.0
+image: ghcr.io/pastleo/memories-archiver:v0.4.0
 ```
 
 Phoenix operator UI for one Immich external library. [Install in your existing Immich stack](#production-installation) or jump to the [album workflow](#album-workflow).
@@ -29,9 +29,9 @@ podman-compose config >/dev/null
 
 ### 2. Choose an image
 
-The Linux x86-64 image tag comes from `version` in `memories_archiver/mix.exs`. Each manual build publishes `v0.3.0` and `sha-<full-commit>` for the same image. Bump the version and update the examples before publishing a new release. To publish your own, put the reviewed commit on GitHub `main`, then select **Actions → Build memories-archiver image → Run workflow → main**. The workflow needs package write access. It builds the Phoenix release, checks ExifTool, SQLite and curl, and publishes to GHCR. It does not deploy to the server. For a private package, run `podman login ghcr.io` as the deployment user with package read access. No host Elixir or ExifTool installation is needed.
+The Linux x86-64 image tag comes from `version` in `memories_archiver/mix.exs`. Each manual build publishes `v0.4.0` and `sha-<full-commit>` for the same image. Bump the version and update the examples before publishing a new release. To publish your own, put the reviewed commit on GitHub `main`, then select **Actions → Build memories-archiver image → Run workflow → main**. The workflow needs package write access. It builds the Phoenix release, checks ExifTool, SQLite and curl, and publishes to GHCR. It does not deploy to the server. For a private package, run `podman login ghcr.io` as the deployment user with package read access. No host Elixir or ExifTool installation is needed.
 
-Both templates default to `v0.3.0`. To pin an immutable build instead, add this optional override to the **existing project `.env`**, replacing `<digest>` with the 64 hexadecimal digits from the workflow summary. **An existing `ARCHIVE_IMAGE` overrides the default**: remove it or update it when upgrading. Keep the existing `EXTERNAL_PATH` and other Immich settings. Compose uses this file for YAML interpolation; the service env file in step 3 is separate.
+Both templates default to `v0.4.0`. To pin an immutable build instead, add this optional override to the **existing project `.env`**, replacing `<digest>` with the 64 hexadecimal digits from the workflow summary. **An existing `ARCHIVE_IMAGE` overrides the default**: remove it or update it when upgrading. Keep the existing `EXTERNAL_PATH` and other Immich settings. Compose uses this file for YAML interpolation; the service env file in step 3 is separate.
 
 ```dotenv
 ARCHIVE_IMAGE=ghcr.io/pastleo/memories-archiver@sha256:<digest>
@@ -72,7 +72,7 @@ Merge this example into the existing file. **Do not duplicate the top-level keys
 ```yaml
 services:
   memories-archiver:
-    image: ${ARCHIVE_IMAGE:-ghcr.io/pastleo/memories-archiver:v0.3.0}
+    image: ${ARCHIVE_IMAGE:-ghcr.io/pastleo/memories-archiver:v0.4.0}
     restart: always
     env_file:
       - ./.env.memories_archiver
@@ -201,7 +201,7 @@ services:
     restart: always
 
   memories-archiver:
-    image: ${ARCHIVE_IMAGE:-ghcr.io/pastleo/memories-archiver:v0.3.0}
+    image: ${ARCHIVE_IMAGE:-ghcr.io/pastleo/memories-archiver:v0.4.0}
     depends_on:
       - memories-archiver-proxy
     network_mode: service:memories-archiver-proxy
@@ -249,6 +249,12 @@ Use **Edit date** or **Add date** on a file to set a local capture time without 
 4. Once all albums are checked, request a library scan and wait for Immich to finish indexing. Immich may store the EXIF date on import. This gate only controls scans requested here, not other tools or scheduled scans.
 5. Refresh the album after indexing. Each row shows a unique exact timeline match by path, not a guarantee that metadata is current. **Sync Immich album** needs a checked folder and a match for every file. The server repeats the lookup before creating or modifying an album. This can add and remove album memberships, never delete assets. Operations are not transactional. Only completed passes set flags; flags record historical success, not current freshness.
 
+### File snapshot refresh
+
+The first album list after startup discovers the directory tree. Later GET requests reuse that in-memory directory snapshot and reread completion marks, so marking or unchecking an album takes effect without a filesystem rescan. New folders and removed folders do not appear in the lists until **Scan files** is chosen. Scan files only refreshes directory names: it does not write marks or media and does not call Immich. **Scan library in Immich** also forces a fresh directory scan, rechecks the global unchecked-album gate, and only then requests an Immich scan.
+
+A failed refresh keeps the last good directory list and shows an error with a retry action. If the first discovery fails, the next list request retries instead of treating the library as empty. A cached album whose folder has disappeared gets a recovery 404 with **Scan files** and a return-home button; invalid paths, symlinks, and missing-folder writes remain rejected.
+
 ## Album pagination
 
 The home page renders only the first configured number of albums in each category. Headings always show the full category total, and **More** appears only when another album exists. It opens the corresponding full category page:
@@ -285,7 +291,7 @@ With the same protected environment as below, run `MIX_ENV=dev mix phx.server`. 
 
 ## Run
 
-Elixir from `.tool-versions`, Erlang/OTP 29, ExifTool, `mix deps.get`, `mix test`. `mix test --include staging` also expects Greenhouse's three example files and a working API connection. Start with `MIX_ENV=prod mix run --no-halt` after setting these variables via a protected environment file:
+Elixir from `.tool-versions`, Erlang/OTP 29, ExifTool, GNU `find` (findutils), `mix deps.get`, `mix test`. `mix test --include staging` also expects Greenhouse's three example files and a working API connection. Start with `MIX_ENV=prod mix run --no-halt` after setting these variables via a protected environment file:
 
 - `MEMORIES` absolute host directory, `EXIFTOOL` optional executable path
 - `IMMICH_URL` origin without trailing slash, `LIBRARY_ID`, `IMMICH_KEY` (stage permissions: asset.read, asset.view, album.read, album.create, albumAsset.create, albumAsset.delete, library.read, library.update, library.statistics, job.read, queue.read)

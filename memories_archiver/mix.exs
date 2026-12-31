@@ -4,7 +4,7 @@ defmodule MemoriesArchiver.MixProject do
   def project do
     [
       app: :memories_archiver,
-      version: "0.3.0",
+      version: "0.4.0",
       elixir: "~> 1.20",
       start_permanent: Mix.env() == :prod,
       deps: deps()
