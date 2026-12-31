@@ -39,7 +39,7 @@ defmodule MemoriesArchiver.Page do
     <title>#{e(title)} · MemoriesArchiver</title>
     <style>#{@darkroom}</style>#{refresh_script()}</head>
     <body><header><a href='/' aria-label='MemoriesArchiver — all albums'>
-    #{@logo}MemoriesArchiver</a><span class='safety'>Safelight</span></header>
+    #{@logo}#{if queue, do: "MemoriesArchiver", else: "MemoriesArchiver — all albums"}</a><span class='safety'>Safelight</span>#{if queue, do: "", else: "<nav class='album-nav' aria-label='Album categories'><a href='/needs-checking-albums'>Needs checking albums</a><a href='/checked-but-not-synced-albums'>Checked but not synced albums</a><a href='/done-albums'>Done albums</a></nav>"}</header>
     <main class='#{if queue, do: "queue", else: "detail"}'>
       <div class='caption'>#{if queue, do: "Darkroom / Contact sheet", else: "Darkroom / Developing tray"}</div>
       #{heading}#{body}
@@ -47,11 +47,13 @@ defmodule MemoriesArchiver.Page do
     """)
   end
 
-  if Application.compile_env(
-       :memories_archiver,
-       [MemoriesArchiver.Endpoint, :code_reloader],
-       false
-     ) do
+  @code_reloader Application.compile_env(
+                   :memories_archiver,
+                   [MemoriesArchiver.Endpoint, :code_reloader],
+                   false
+                 )
+
+  if @code_reloader do
     defp refresh_script, do: MemoriesArchiver.DevRefresh.script()
   else
     defp refresh_script, do: ""
@@ -130,15 +132,28 @@ defmodule MemoriesArchiver.Page do
     end)
   end
 
-  defp group(_, _, []), do: ""
-
-  defp group(key, title, albums) do
+  defp group(key, title, albums, total, more) do
     rows =
       Enum.map_join(albums, fn {n, fs} ->
         "<li class='row'><a href='#{url(n)}'>#{e(n)}</a>#{flags(fs)}</li>"
       end)
 
-    "<div class='#{key}'><h2>#{title} · #{length(albums)}</h2><ul>#{rows}</ul></div>"
+    "<div class='#{key}'><h2>#{title} · #{total}</h2><ul>#{rows}</ul>#{more}</div>"
+  end
+
+  defp home_group(_, _, [], _), do: ""
+
+  defp home_group(key, title, albums, path) do
+    limit = home_page_size()
+
+    more =
+      if length(albums) > limit do
+        "<a class='more' href='#{path}'>More</a>"
+      else
+        ""
+      end
+
+    group(key, title, Enum.take(albums, limit), length(albums), more)
   end
 
   def show(conn, params) do
@@ -149,9 +164,9 @@ defmodule MemoriesArchiver.Page do
 
     done_group =
       if done != [] and unchecked == [] and ready == [] do
-        group("done complete", "All albums checked and synced", done)
+        home_group("done complete", "All albums checked and synced", done, "/done-albums")
       else
-        group(:done, "Done", done)
+        home_group(:done, "Done", done, "/done-albums")
       end
 
     {scan, scan_help} =
@@ -167,13 +182,91 @@ defmodule MemoriesArchiver.Page do
       "Albums",
       """
       #{scan_help}#{notice(params)}
-      #{group(:unchecked, "Needs checking", unchecked)}
-      #{group(:ready, "Checked · Not synced", ready)}
+      #{home_group(:unchecked, "Needs checking", unchecked, "/needs-checking-albums")}
+      #{home_group(:ready, "Checked · Not synced", ready, "/checked-but-not-synced-albums")}
       #{done_group}
       """,
       false,
       scan
     )
+  end
+
+  def needs_checking(conn, params), do: category(conn, params, :unchecked)
+  def checked_not_synced(conn, params), do: category(conn, params, :ready)
+  def done(conn, params), do: category(conn, params, :done)
+
+  defp category(conn, params, key) do
+    {title, path} =
+      case key do
+        :unchecked -> {"Needs checking", "/needs-checking-albums"}
+        :ready -> {"Checked · Not synced", "/checked-but-not-synced-albums"}
+        :done -> {"Done", "/done-albums"}
+      end
+
+    albums = Map.get(groups(), key, [])
+    total = length(albums)
+    per_page = per_page(params)
+    pages = max(div(total + per_page - 1, per_page), 1)
+    requested_page = positive_integer(params["page"], 1)
+    current_page = min(requested_page, pages)
+    visible = albums |> Enum.drop((current_page - 1) * per_page) |> Enum.take(per_page)
+
+    body =
+      group(key, title, visible, total, "") <>
+        pagination(path, current_page, pages, per_page)
+
+    page(conn, title, body, false)
+  end
+
+  defp home_page_size do
+    default = if @code_reloader, do: 5, else: 20
+    bounded_page_size(System.get_env("ARCHIVE_ALBUMS_PER_PAGE"), default)
+  end
+
+  defp per_page(params) do
+    default = if @code_reloader, do: 5, else: 50
+    default = bounded_page_size(System.get_env("ARCHIVE_ALBUMS_PER_PAGE"), default)
+    bounded_page_size(params["per_page"], default)
+  end
+
+  defp bounded_page_size(value, default) when is_binary(value) do
+    case Integer.parse(value) do
+      {size, ""} when size in 1..200 -> size
+      _ -> default
+    end
+  end
+
+  defp bounded_page_size(_, default), do: default
+
+  defp positive_integer(value, default) when is_binary(value) do
+    case Integer.parse(value) do
+      {integer, ""} when integer > 0 -> integer
+      _ -> default
+    end
+  end
+
+  defp positive_integer(_, default), do: default
+
+  defp pagination(path, current_page, pages, per_page) do
+    previous =
+      if current_page > 1,
+        do: page_link(path, "Previous", "previous", current_page - 1, per_page),
+        else: ""
+
+    next =
+      if current_page < pages,
+        do: page_link(path, "Next", "next", current_page + 1, per_page),
+        else: ""
+
+    """
+    <nav class='pagination' aria-label='Album pages'>#{previous}<span class='page-number'>Page #{current_page} of #{pages}</span>#{next}</nav>
+    <form method='get' action='#{path}' class='per-page'><label>Albums per page<input type='number' name='per_page' min='1' max='200' value='#{per_page}'></label><input type='hidden' name='page' value='1'><button type='submit'>Apply</button></form>
+    """
+  end
+
+  defp page_link(path, label, class, page, per_page) do
+    href = e("#{path}?page=#{page}&per_page=#{per_page}")
+    "<a class='#{class}' href='#{href}'>#{label}</a>"
   end
 
   defp notice(params), do: case_notice(params["notice"])

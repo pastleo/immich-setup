@@ -15,6 +15,9 @@ defmodule MemoriesArchiver.Router do
   scope "/" do
     pipe_through(:browser)
     get("/", MemoriesArchiver.Page, :show)
+    get("/needs-checking-albums", MemoriesArchiver.Page, :needs_checking)
+    get("/checked-but-not-synced-albums", MemoriesArchiver.Page, :checked_not_synced)
+    get("/done-albums", MemoriesArchiver.Page, :done)
     post("/scan", MemoriesArchiver.Page, :scan)
     get("/albums/:id/progress", MemoriesArchiver.Page, :status)
     get("/albums/:id", MemoriesArchiver.Page, :album)

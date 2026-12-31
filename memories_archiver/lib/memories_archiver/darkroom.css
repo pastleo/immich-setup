@@ -341,6 +341,7 @@ header {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: 10px;
   padding: 18px 0 12px;
   border-bottom: 1px solid #754232;
@@ -360,6 +361,39 @@ header svg {
   color: #ff6545;
   width: 32px;
   height: 32px;
+}
+.album-nav {
+  flex: 1 1 100%;
+  order: 3;
+  gap: 4px 16px;
+  margin: 0;
+}
+.album-nav a {
+  min-width: 0;
+  font-size: 12px;
+}
+a.more {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+}
+.pagination {
+  justify-content: space-between;
+}
+.page-number {
+  font: 600 12px/1.5 var(--mono);
+}
+.per-page {
+  margin-top: 12px;
+}
+.per-page label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+}
+.per-page input {
+  width: 80px;
 }
 .safety {
   display: flex;
@@ -678,6 +712,24 @@ footer {
   }
 }
 @media (max-width: 380px) {
+  .album-nav {
+    gap: 2px 12px;
+  }
+  .album-nav a {
+    font-size: 11px;
+  }
+  .per-page label {
+    display: block;
+    flex: 1 1 100%;
+  }
+  .per-page input {
+    display: block;
+    width: 100%;
+    margin-top: 6px;
+  }
+  .per-page button {
+    width: 100%;
+  }
   li.row {
     gap: 2px 8px;
     grid-template-columns: 1fr;

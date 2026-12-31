@@ -1,9 +1,9 @@
 # MemoriesArchiver
 
-**Version 0.2.0** · Basic auth or OAuth2 Proxy. After the release build succeeds, use this line in `compose.yml`:
+**Version 0.3.0** · Basic auth or OAuth2 Proxy. After the release build succeeds, use this line in `compose.yml`:
 
 ```yaml
-image: ghcr.io/pastleo/memories-archiver:v0.2.0
+image: ghcr.io/pastleo/memories-archiver:v0.3.0
 ```
 
 Phoenix operator UI for one Immich external library. [Install in your existing Immich stack](#production-installation) or jump to the [album workflow](#album-workflow).
@@ -29,9 +29,9 @@ podman-compose config >/dev/null
 
 ### 2. Choose an image
 
-The Linux x86-64 image tag comes from `version` in `memories_archiver/mix.exs`. Each manual build publishes `v0.2.0` and `sha-<full-commit>` for the same image. Bump the version and update the examples before publishing a new release. To publish your own, put the reviewed commit on GitHub `main`, then select **Actions → Build memories-archiver image → Run workflow → main**. The workflow needs package write access. It builds the Phoenix release, checks ExifTool, SQLite and curl, and publishes to GHCR. It does not deploy to the server. For a private package, run `podman login ghcr.io` as the deployment user with package read access. No host Elixir or ExifTool installation is needed.
+The Linux x86-64 image tag comes from `version` in `memories_archiver/mix.exs`. Each manual build publishes `v0.3.0` and `sha-<full-commit>` for the same image. Bump the version and update the examples before publishing a new release. To publish your own, put the reviewed commit on GitHub `main`, then select **Actions → Build memories-archiver image → Run workflow → main**. The workflow needs package write access. It builds the Phoenix release, checks ExifTool, SQLite and curl, and publishes to GHCR. It does not deploy to the server. For a private package, run `podman login ghcr.io` as the deployment user with package read access. No host Elixir or ExifTool installation is needed.
 
-Both templates default to `v0.2.0`. To pin an immutable build instead, add this optional override to the **existing project `.env`**, replacing `<digest>` with the 64 hexadecimal digits from the workflow summary. **An existing `ARCHIVE_IMAGE` overrides the default**: remove it or update it when upgrading. Keep the existing `EXTERNAL_PATH` and other Immich settings. Compose uses this file for YAML interpolation; the service env file in step 3 is separate.
+Both templates default to `v0.3.0`. To pin an immutable build instead, add this optional override to the **existing project `.env`**, replacing `<digest>` with the 64 hexadecimal digits from the workflow summary. **An existing `ARCHIVE_IMAGE` overrides the default**: remove it or update it when upgrading. Keep the existing `EXTERNAL_PATH` and other Immich settings. Compose uses this file for YAML interpolation; the service env file in step 3 is separate.
 
 ```dotenv
 ARCHIVE_IMAGE=ghcr.io/pastleo/memories-archiver@sha256:<digest>
@@ -72,7 +72,7 @@ Merge this example into the existing file. **Do not duplicate the top-level keys
 ```yaml
 services:
   memories-archiver:
-    image: ${ARCHIVE_IMAGE:-ghcr.io/pastleo/memories-archiver:v0.2.0}
+    image: ${ARCHIVE_IMAGE:-ghcr.io/pastleo/memories-archiver:v0.3.0}
     restart: always
     env_file:
       - ./.env.memories_archiver
@@ -201,7 +201,7 @@ services:
     restart: always
 
   memories-archiver:
-    image: ${ARCHIVE_IMAGE:-ghcr.io/pastleo/memories-archiver:v0.2.0}
+    image: ${ARCHIVE_IMAGE:-ghcr.io/pastleo/memories-archiver:v0.3.0}
     depends_on:
       - memories-archiver-proxy
     network_mode: service:memories-archiver-proxy
@@ -248,6 +248,22 @@ Use **Edit date** or **Add date** on a file to set a local capture time without 
 3. Starting another check clears the check mark immediately, including nested checks. Cancelling or failing leaves the album unchecked. A prior sync is still recorded. Recheck after adding or changing files: these marks are not a filesystem watcher.
 4. Once all albums are checked, request a library scan and wait for Immich to finish indexing. Immich may store the EXIF date on import. This gate only controls scans requested here, not other tools or scheduled scans.
 5. Refresh the album after indexing. Each row shows a unique exact timeline match by path, not a guarantee that metadata is current. **Sync Immich album** needs a checked folder and a match for every file. The server repeats the lookup before creating or modifying an album. This can add and remove album memberships, never delete assets. Operations are not transactional. Only completed passes set flags; flags record historical success, not current freshness.
+
+## Album pagination
+
+The home page renders only the first configured number of albums in each category. Headings always show the full category total, and **More** appears only when another album exists. It opens the corresponding full category page:
+
+- `/needs-checking-albums`
+- `/checked-but-not-synced-albums`
+- `/done-albums`
+
+Each category page renders only its own albums and the current page. Use `?page=N&per_page=N` to navigate; previous and next links preserve `per_page`. The per-page GET form accepts values from 1 through 200. Invalid or malformed values fall back to safe defaults, and out-of-range pages clamp to the last page (or page 1 for an empty category). Only rows on the rendered page are included in the HTML.
+
+With `ARCHIVE_ALBUMS_PER_PAGE` unset, development defaults both the home excerpt and category pages to 5 albums. Test and production default to 20 on home and 50 on category pages. Set `ARCHIVE_ALBUMS_PER_PAGE` to an integer from 1 through 200 in the app environment to override both configured defaults; an invalid value uses the environment's default instead. The category page's GET `per_page` parameter overrides its configured default for that request.
+
+```dotenv
+ARCHIVE_ALBUMS_PER_PAGE=50
+```
 
 ## Capture offsets
 

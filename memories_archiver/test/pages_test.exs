@@ -2,6 +2,18 @@ defmodule MemoriesArchiverPagesTest do
   use ExUnit.Case
   alias MemoriesArchiver.Catalog
 
+  setup do
+    key = "ARCHIVE_ALBUMS_PER_PAGE"
+    previous = System.get_env(key)
+    System.delete_env(key)
+
+    on_exit(fn ->
+      if previous, do: System.put_env(key, previous), else: System.delete_env(key)
+    end)
+
+    :ok
+  end
+
   @tag :tmp_dir
   test "queue announces completion only for a nonempty, fully synced library", %{tmp_dir: tmp} do
     root = Path.join(tmp, "photos")
@@ -183,11 +195,13 @@ defmodule MemoriesArchiverPagesTest do
 
     home = fetch.("/")
     assert home.status == 200
+    refute home.resp_body =~ "<nav class='album-nav'"
     assert Catalog.album?(root, album, 2)
     assert home.resp_body =~ "MemoriesArchiver"
     assert home.resp_body =~ "&lt;Trip&gt;"
     assert home.resp_body =~ "Checked"
     detail = fetch.("/albums/" <> Base.url_encode64(album, padding: false))
+    assert_top_nav(detail.resp_body)
     assert detail.resp_body =~ "one.jpg"
     File.ln_s!(dir, Path.join(root, "2024/link"))
     assert fetch.("/albums/" <> Base.url_encode64("2024/link", padding: false)).status == 404
@@ -271,4 +285,259 @@ defmodule MemoriesArchiverPagesTest do
 
     assert fetch.("/albums/" <> Base.url_encode64("../escape", padding: false)).status == 404
   end
+
+  @tag :tmp_dir
+  test "runtime album limit override controls home and category requests", %{tmp_dir: tmp} do
+    with_library(tmp, fn root ->
+      for i <- 0..5, do: File.mkdir_p!(Path.join(root, "2024/Todo#{i}"))
+
+      System.put_env("ARCHIVE_ALBUMS_PER_PAGE", "2")
+
+      home = fetch("/").resp_body
+      assert row_count(group(home, "unchecked")) == 2
+      assert home =~ "Needs checking · 6"
+      refute home =~ "2024/Todo2"
+
+      category = fetch("/needs-checking-albums").resp_body
+      assert category =~ "Page 1 of 3"
+      assert row_count(category) == 2
+      assert category =~ "href='/needs-checking-albums?page=2&amp;per_page=2'"
+
+      adjustable = fetch("/needs-checking-albums?per_page=3").resp_body
+      assert adjustable =~ "Page 1 of 2"
+      assert row_count(adjustable) == 3
+
+      invalid = fetch("/needs-checking-albums?per_page=201").resp_body
+      assert invalid =~ "Page 1 of 3"
+      assert row_count(invalid) == 2
+      assert invalid =~ "min='1' max='200' value='2'"
+
+      System.put_env("ARCHIVE_ALBUMS_PER_PAGE", "3")
+      changed = fetch("/needs-checking-albums").resp_body
+      assert changed =~ "Page 1 of 2"
+      assert row_count(changed) == 3
+    end)
+  end
+
+  @tag :tmp_dir
+  test "home excerpts each group after 20 without losing totals or workflow state", %{
+    tmp_dir: tmp
+  } do
+    with_library(tmp, fn root ->
+      for {year, label} <- [{"2024", "Todo"}, {"2025", "Ready"}, {"2026", "Done"}],
+          i <- 0..20 do
+        name = "#{year}/#{label}#{String.pad_leading(to_string(i), 2, "0")}"
+        File.mkdir_p!(Path.join(root, name))
+
+        if label in ["Ready", "Done"], do: Catalog.mark!(Catalog.db(), name, :checked)
+        if label == "Done", do: Catalog.mark!(Catalog.db(), name, :synced)
+      end
+
+      home = fetch("/").resp_body
+
+      for {class, title} <- [
+            {"unchecked", "Needs checking · 21"},
+            {"ready", "Checked · Not synced · 21"},
+            {"done", "Done · 21"}
+          ] do
+        excerpt = group(home, class)
+        assert excerpt =~ title
+        assert row_count(excerpt) == 20
+      end
+
+      assert more_count(home) == 3
+      assert home =~ "href='/needs-checking-albums'"
+      assert home =~ "href='/checked-but-not-synced-albums'"
+      assert home =~ "href='/done-albums'"
+      refute home =~ "2024/Todo20"
+      refute home =~ "2025/Ready20"
+      refute home =~ "2026/Done20"
+      assert group(home, "unchecked") =~ ~r/Todo00.*Todo19/s
+      assert group(home, "unchecked") =~ "EXIF: Not checked"
+      assert group(home, "ready") =~ "EXIF: Checked"
+      assert group(home, "ready") =~ "Immich: Not synced"
+      assert group(home, "done") =~ "Immich: Synced"
+      assert home =~ "<button disabled>Scan library in Immich</button>"
+
+      for name <- ["2024/Todo20", "2025/Ready20", "2026/Done20"],
+          do: File.rmdir!(Path.join(root, name))
+
+      exact = fetch("/").resp_body
+      assert more_count(exact) == 0
+      assert exact =~ "Needs checking · 20"
+      assert exact =~ "Checked · Not synced · 20"
+      assert exact =~ "Done · 20"
+
+      Catalog.albums(root, 2)
+      |> Enum.each(fn name ->
+        Catalog.mark!(Catalog.db(), name, :checked)
+        Catalog.mark!(Catalog.db(), name, :synced)
+      end)
+
+      complete = fetch("/").resp_body
+      assert complete =~ "<div class='done complete'><h2>All albums checked and synced · 60</h2>"
+      assert row_count(group(complete, "done")) == 20
+      assert more_count(complete) == 1
+      refute complete =~ "2025/Ready00"
+      refute complete =~ "2026/Done00"
+      assert group(complete, "done") =~ "EXIF: Checked"
+      assert group(complete, "done") =~ "Immich: Synced"
+      assert complete =~ "<button>Scan library in Immich</button>"
+    end)
+  end
+
+  @tag :tmp_dir
+  test "category routes paginate only their own albums and normalize GET parameters", %{
+    tmp_dir: tmp
+  } do
+    with_library(tmp, fn root ->
+      for i <- 0..50 do
+        name = "2024/Todo#{String.pad_leading(to_string(i), 2, "0")}"
+        File.mkdir_p!(Path.join(root, name))
+      end
+
+      File.mkdir_p!(Path.join(root, "2025/Ready"))
+      Catalog.mark!(Catalog.db(), "2025/Ready", :checked)
+
+      first = fetch("/needs-checking-albums")
+      assert first.status == 200
+      assert_top_nav(first.resp_body)
+      assert first.resp_body =~ "Needs checking · 51"
+      assert first.resp_body =~ "Page 1 of 2"
+      assert row_count(first.resp_body) == 50
+      assert first.resp_body =~ "2024/Todo00"
+      assert first.resp_body =~ "2024/Todo49"
+      refute first.resp_body =~ "2024/Todo50"
+      refute first.resp_body =~ "2025/Ready"
+
+      assert first.resp_body =~
+               "href='/needs-checking-albums?page=2&amp;per_page=50'"
+
+      second = fetch("/needs-checking-albums?page=2&per_page=50").resp_body
+      assert second =~ "Page 2 of 2"
+      assert row_count(second) == 1
+      assert second =~ "2024/Todo50"
+      refute second =~ "2024/Todo49"
+      assert second =~ "href='/needs-checking-albums?page=1&amp;per_page=50'"
+      refute second =~ "class='next'"
+
+      adjustable = fetch("/needs-checking-albums?page=2&per_page=10").resp_body
+      assert adjustable =~ "Page 2 of 6"
+      assert row_count(adjustable) == 10
+      assert adjustable =~ "2024/Todo10"
+      assert adjustable =~ "2024/Todo19"
+      refute adjustable =~ "2024/Todo09"
+      refute adjustable =~ "2024/Todo20"
+      assert adjustable =~ "href='/needs-checking-albums?page=1&amp;per_page=10'"
+      assert adjustable =~ "href='/needs-checking-albums?page=3&amp;per_page=10'"
+      assert adjustable =~ "<form method='get' action='/needs-checking-albums' class='per-page'>"
+      assert adjustable =~ "name='per_page'"
+      assert adjustable =~ "min='1' max='200' value='10'"
+
+      clamped = fetch("/needs-checking-albums?page=999&per_page=50").resp_body
+      assert clamped =~ "Page 2 of 2"
+      assert row_count(clamped) == 1
+      assert clamped =~ "2024/Todo50"
+
+      for query <- [
+            "page=-2",
+            "page=0",
+            "page=nope",
+            "page=",
+            "page%5Bbad%5D=1",
+            "per_page=0",
+            "per_page=201",
+            "per_page=nope",
+            "per_page%5Bbad%5D=1",
+            "notice%5Bbad%5D=1"
+          ] do
+        response = fetch("/needs-checking-albums?#{query}").resp_body
+        assert response =~ "Page 1 of 2", query
+        assert row_count(response) == 50, query
+      end
+
+      one = fetch("/needs-checking-albums?page=2&per_page=1").resp_body
+      assert one =~ "Page 2 of 51"
+      assert row_count(one) == 1
+      assert one =~ "2024/Todo01"
+
+      all = fetch("/needs-checking-albums?per_page=200").resp_body
+      assert all =~ "Page 1 of 1"
+      assert row_count(all) == 51
+
+      ready = fetch("/checked-but-not-synced-albums").resp_body
+      assert ready =~ "Checked · Not synced · 1"
+      assert row_count(ready) == 1
+      assert ready =~ "2025/Ready"
+      refute ready =~ "2024/Todo00"
+
+      empty = fetch("/done-albums?page=999&per_page=20").resp_body
+      assert empty =~ "Done · 0"
+      assert empty =~ "Page 1 of 1"
+      assert row_count(empty) == 0
+      refute empty =~ "class='previous'"
+      refute empty =~ "class='next'"
+
+      Catalog.mark!(Catalog.db(), "2025/Ready", :synced)
+      done = fetch("/done-albums").resp_body
+      assert done =~ "Done · 1"
+      assert row_count(done) == 1
+      assert done =~ "2025/Ready"
+      refute done =~ "2024/Todo00"
+    end)
+  end
+
+  defp assert_top_nav(body) do
+    assert body =~ "<a href='/' aria-label='MemoriesArchiver — all albums'>"
+    assert body =~ "MemoriesArchiver — all albums</a>"
+    assert body =~ "<a href='/needs-checking-albums'>Needs checking albums</a>"
+
+    assert body =~
+             "<a href='/checked-but-not-synced-albums'>Checked but not synced albums</a>"
+
+    assert body =~ "<a href='/done-albums'>Done albums</a>"
+  end
+
+  defp with_library(tmp, fun) do
+    root = Path.join(tmp, "photos")
+    File.mkdir_p!(root)
+
+    vars = %{
+      "MEMORIES" => root,
+      "ARCHIVE_DB_PATH" => Path.join(tmp, "db"),
+      "ARCHIVE_AUTH" => "basic",
+      "ARCHIVE_PASSWORD" => "fixture"
+    }
+
+    previous = Map.take(System.get_env(), Map.keys(vars))
+    System.put_env(vars)
+
+    on_exit(fn ->
+      Enum.each(Map.keys(vars), fn key ->
+        case Map.fetch(previous, key) do
+          {:ok, value} -> System.put_env(key, value)
+          :error -> System.delete_env(key)
+        end
+      end)
+    end)
+
+    Catalog.setup()
+    fun.(root)
+  end
+
+  defp fetch(path) do
+    Plug.Test.conn(:get, path)
+    |> Plug.Conn.put_req_header("authorization", "Basic " <> Base.encode64("leo:fixture"))
+    |> MemoriesArchiver.Endpoint.call([])
+  end
+
+  defp group(body, class) do
+    [group] =
+      Regex.run(~r/<div class='#{class}[^']*'>(.*?)<\/div>/s, body, capture: :all_but_first)
+
+    group
+  end
+
+  defp row_count(group), do: length(Regex.scan(~r/<li class='row'>/, group))
+  defp more_count(body), do: length(Regex.scan(~r/>More<\/a>/, body))
 end
